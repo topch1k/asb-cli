@@ -13,6 +13,7 @@ pub struct ConnectionConfig {
     pub hostname: String,
     pub key_name: String,
     pub key_value: String,
+    pub use_emulator: bool,
 }
 
 impl ConnectionConfig {
@@ -25,6 +26,7 @@ pub fn parse_connection_string(conn_str: &str) -> Result<ConnectionConfig, AsbEr
     let mut endpoint = None;
     let mut key_name = None;
     let mut key_value = None;
+    let mut use_emulator = false;
 
     for part in conn_str.split(';') {
         let part = part.trim();
@@ -45,6 +47,10 @@ pub fn parse_connection_string(conn_str: &str) -> Result<ConnectionConfig, AsbEr
                 "SharedAccessKey" => {
                     let idx = part.find('=').unwrap() + 1;
                     key_value = Some(part[idx..].to_string());
+                }
+                "UseDevelopmentEmulator" => {
+                    let idx = part.find('=').unwrap() + 1;
+                    use_emulator = part[idx..].trim().eq_ignore_ascii_case("true");
                 }
                 _ => {}
             }
@@ -72,18 +78,28 @@ pub fn parse_connection_string(conn_str: &str) -> Result<ConnectionConfig, AsbEr
         hostname,
         key_name,
         key_value,
+        use_emulator,
     })
 }
 
 pub async fn connect(
     config: &ConnectionConfig,
 ) -> Result<(ConnectionHandle<()>, SessionHandle<()>), AsbError> {
-    let url = format!(
-        "amqps://{}:{}@{}",
-        urlencoding::encode(&config.key_name),
-        urlencoding::encode(&config.key_value),
-        config.hostname
-    );
+    let url = if config.use_emulator {
+        format!(
+            "amqp://{}:{}@{}:5672",
+            urlencoding::encode(&config.key_name),
+            urlencoding::encode(&config.key_value),
+            config.hostname
+        )
+    } else {
+        format!(
+            "amqps://{}:{}@{}",
+            urlencoding::encode(&config.key_name),
+            urlencoding::encode(&config.key_value),
+            config.hostname
+        )
+    };
 
     let mut connection = Connection::open("asb-cli", url.as_str())
         .await
@@ -129,6 +145,7 @@ mod tests {
         assert_eq!(config.hostname, "myns.servicebus.windows.net");
         assert_eq!(config.key_name, "RootManage");
         assert_eq!(config.key_value, "abc123==");
+        assert!(!config.use_emulator);
     }
 
     #[test]
@@ -138,11 +155,20 @@ mod tests {
     }
 
     #[test]
+    fn parse_emulator_connection_string() {
+        let cs = "Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true";
+        let config = parse_connection_string(cs).unwrap();
+        assert_eq!(config.hostname, "localhost");
+        assert!(config.use_emulator);
+    }
+
+    #[test]
     fn generate_sas_token_is_non_empty() {
         let config = ConnectionConfig {
             hostname: "myns.servicebus.windows.net".into(),
             key_name: "RootManage".into(),
             key_value: "abc123==".into(),
+            use_emulator: false,
         };
         let token = generate_sas_token(
             &config,

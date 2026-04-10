@@ -156,12 +156,18 @@ pub async fn list_subscriptions(
     config: &ConnectionConfig,
     topic: &str,
 ) -> Result<Vec<String>, AsbError> {
+    let (scheme, port_suffix) = if config.use_emulator {
+        ("http", ":5300")
+    } else {
+        ("https", "")
+    };
+
     let resource_uri = format!("https://{}/{}", config.hostname, topic);
     let sas_token = crate::connection::generate_sas_token(config, &resource_uri, 300);
 
     let url = format!(
-        "https://{}/{}/subscriptions?api-version=2017-04",
-        config.hostname, topic
+        "{}://{}{}/{}/subscriptions?api-version=2017-04",
+        scheme, config.hostname, port_suffix, topic
     );
 
     let client = reqwest::Client::new();

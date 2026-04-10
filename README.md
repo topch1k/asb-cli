@@ -288,6 +288,72 @@ amqp1_cli_client/
 │           └── template.rs     # Template listing and loading
 ```
 
+## Local testing with the emulator
+
+The project includes a Docker Compose setup for the [Azure Service Bus emulator](https://learn.microsoft.com/en-us/azure/service-bus-messaging/overview-emulator) so you can test everything locally without an Azure subscription.
+
+### Prerequisites
+
+- [Docker Desktop](https://docs.docker.com/desktop/) running
+- `curl` available on your host (used for health checks)
+
+### Emulator entities
+
+The emulator config ([docker/config.json](docker/config.json)) pre-creates:
+
+| Entity | Type | Notes |
+|--------|------|-------|
+| `test-queue` | Queue | Standard queue |
+| `test-session-queue` | Queue | Session-aware (`RequiresSession: true`) |
+| `test-topic` | Topic | With subscriptions `sub-1` and `sub-2` |
+
+### Start the emulator
+
+```sh
+./scripts/emulator-start.sh
+```
+
+Starts the Service Bus emulator and SQL Edge containers, then polls `http://localhost:5300/health` until the emulator is ready (up to 120s).
+
+### Stop the emulator
+
+```sh
+./scripts/emulator-stop.sh
+```
+
+Runs `docker compose down` to stop and remove both containers.
+
+### Run the test suite
+
+```sh
+./scripts/test-all.sh
+```
+
+Builds the CLI, checks the emulator is reachable, then runs through:
+
+- **Templates** — `list` and `show`
+- **Queue send** — inline body and template
+- **Queue peek** — non-destructive read
+- **Queue receive** — destructive read
+- **Session queue** — send with `--session`
+- **Topic send** — inline body and template
+- **Topic peek** — from subscription
+- **Topic receive** — from both `sub-1` and `sub-2`
+- **List subscriptions** — management API
+- **Edge cases** — empty queue timeout, `--body`/`--template` mutual exclusion
+
+Results are printed as pass/fail with a summary at the end.
+
+### Emulator connection string
+
+The emulator uses a static connection string with `UseDevelopmentEmulator=true`, which tells asb-cli to connect over plain AMQP (port 5672) instead of AMQPS:
+
+```
+Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true
+```
+
+The test config is at [scripts/test-config.yaml](scripts/test-config.yaml).
+
 ## License
 
 MIT
