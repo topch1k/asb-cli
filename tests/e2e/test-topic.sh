@@ -28,7 +28,7 @@ echo ""
 # ─── Topic: peek subscription ─────────────────────────────────────────────────
 echo "=== Topic: peek subscription ==="
 
-OUTPUT=$("$CLI" --config "$CONFIG" topic peek --topic test-topic --subscription sub-1 --count 1 --timeout 10 2>&1) && RC=$? || RC=$?
+OUTPUT=$($"$CLI" --config "$CONFIG" topic peek --topic test-topic --subscription sub-1 --count 1 2>&1) && RC=$? || RC=$?
 if [ $RC -eq 0 ]; then
     pass "topic peek sub-1"
 else
@@ -39,14 +39,14 @@ echo ""
 # ─── Topic: receive from subscription ─────────────────────────────────────────
 echo "=== Topic: receive from subscription ==="
 
-OUTPUT=$("$CLI" --config "$CONFIG" topic receive --topic test-topic --subscription sub-1 --count 2 --timeout 10 2>&1) && RC=$? || RC=$?
+OUTPUT=$($"$CLI" --config "$CONFIG" topic receive --topic test-topic --subscription sub-1 --count 2 2>&1) && RC=$? || RC=$?
 if [ $RC -eq 0 ]; then
     pass "topic receive sub-1 (2 messages)"
 else
     fail "topic receive sub-1" "$OUTPUT"
 fi
 
-OUTPUT=$("$CLI" --config "$CONFIG" topic receive --topic test-topic --subscription sub-2 --count 2 --timeout 10 2>&1) && RC=$? || RC=$?
+OUTPUT=$($"$CLI" --config "$CONFIG" topic receive --topic test-topic --subscription sub-2 --count 2 2>&1) && RC=$? || RC=$?
 if [ $RC -eq 0 ]; then
     pass "topic receive sub-2 (2 messages)"
 else

@@ -10,7 +10,7 @@ require_cli
 echo "=== Edge cases ==="
 
 # Receive from empty queue should time out gracefully
-OUTPUT=$("$CLI" --config "$CONFIG" queue receive --queue test-queue --count 1 --timeout 3 2>&1) && RC=$? || RC=$?
+OUTPUT=$($"$CLI" --config "$CONFIG" queue receive --queue test-queue --count 1 2>&1) && RC=$? || RC=$?
 if [ $RC -eq 0 ]; then
     pass "queue receive on empty queue (times out gracefully)"
 else

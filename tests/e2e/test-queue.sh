@@ -28,7 +28,7 @@ echo ""
 # ─── Queue: peek ───────────────────────────────────────────────────────────────
 echo "=== Queue: peek ==="
 
-OUTPUT=$("$CLI" --config "$CONFIG" queue peek --queue test-queue --count 1 --timeout 10 2>&1) && RC=$? || RC=$?
+OUTPUT=$($"$CLI" --config "$CONFIG" queue peek --queue test-queue --count 1 2>&1) && RC=$? || RC=$?
 if [ $RC -eq 0 ]; then
     pass "queue peek (non-destructive read)"
 else
@@ -39,7 +39,7 @@ echo ""
 # ─── Queue: receive ────────────────────────────────────────────────────────────
 echo "=== Queue: receive ==="
 
-OUTPUT=$("$CLI" --config "$CONFIG" queue receive --queue test-queue --count 2 --timeout 10 2>&1) && RC=$? || RC=$?
+OUTPUT=$($"$CLI" --config "$CONFIG" queue receive --queue test-queue --count 2 2>&1) && RC=$? || RC=$?
 if [ $RC -eq 0 ]; then
     pass "queue receive (2 messages)"
 else

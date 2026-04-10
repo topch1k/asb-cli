@@ -1,4 +1,4 @@
 # Test configuration for the Azure Service Bus emulator
 connection_string: "Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true"
 template_dir: "../../templates"
-default_timeout_secs: 10
+default_timeout_secs: 1

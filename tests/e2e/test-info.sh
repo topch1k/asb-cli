@@ -59,6 +59,6 @@ else
 fi
 
 # Drain the message we just sent
-"$CLI" --config "$CONFIG" queue receive --queue test-queue --count 1 --timeout 5 > /dev/null 2>&1
+"$CLI" --config "$CONFIG" queue receive --queue test-queue --count 1 > /dev/null 2>&1
 
 summary
