@@ -1,0 +1,11 @@
+# Azure Service Bus CLI configuration
+#
+# Connection string from the Azure portal:
+#   Azure Portal → Service Bus Namespace → Shared access policies → RootManageSharedAccessKey
+connection_string: "Endpoint=sb://mynamespace.servicebus.windows.net/;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=YOUR_KEY_HERE"
+
+# Directory containing JSON template files for message payloads
+template_dir: "./templates"
+
+# Default receive/peek timeout in seconds per message
+default_timeout_secs: 30

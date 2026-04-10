@@ -1,0 +1,14 @@
+/Users/mtopchii/Documents/Job/pet_projects/amqp1_cli_client/target/debug/deps/serde-1f5d166fff4b9c70.d: /Users/mtopchii/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.228/src/lib.rs /Users/mtopchii/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.228/src/integer128.rs /Users/mtopchii/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.228/src/private/mod.rs /Users/mtopchii/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.228/src/private/de.rs /Users/mtopchii/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.228/src/private/ser.rs /Users/mtopchii/Documents/Job/pet_projects/amqp1_cli_client/target/debug/build/serde-1d84d94038952bdb/out/private.rs
+
+/Users/mtopchii/Documents/Job/pet_projects/amqp1_cli_client/target/debug/deps/libserde-1f5d166fff4b9c70.rlib: /Users/mtopchii/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.228/src/lib.rs /Users/mtopchii/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.228/src/integer128.rs /Users/mtopchii/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.228/src/private/mod.rs /Users/mtopchii/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.228/src/private/de.rs /Users/mtopchii/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.228/src/private/ser.rs /Users/mtopchii/Documents/Job/pet_projects/amqp1_cli_client/target/debug/build/serde-1d84d94038952bdb/out/private.rs
+
+/Users/mtopchii/Documents/Job/pet_projects/amqp1_cli_client/target/debug/deps/libserde-1f5d166fff4b9c70.rmeta: /Users/mtopchii/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.228/src/lib.rs /Users/mtopchii/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.228/src/integer128.rs /Users/mtopchii/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.228/src/private/mod.rs /Users/mtopchii/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.228/src/private/de.rs /Users/mtopchii/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.228/src/private/ser.rs /Users/mtopchii/Documents/Job/pet_projects/amqp1_cli_client/target/debug/build/serde-1d84d94038952bdb/out/private.rs
+
+/Users/mtopchii/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.228/src/lib.rs:
+/Users/mtopchii/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.228/src/integer128.rs:
+/Users/mtopchii/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.228/src/private/mod.rs:
+/Users/mtopchii/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.228/src/private/de.rs:
+/Users/mtopchii/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/serde-1.0.228/src/private/ser.rs:
+/Users/mtopchii/Documents/Job/pet_projects/amqp1_cli_client/target/debug/build/serde-1d84d94038952bdb/out/private.rs:
+
+# env-dep:OUT_DIR=/Users/mtopchii/Documents/Job/pet_projects/amqp1_cli_client/target/debug/build/serde-1d84d94038952bdb/out
