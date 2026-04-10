@@ -326,23 +326,24 @@ Runs `docker compose down` to stop and remove both containers.
 ### Run the test suite
 
 ```sh
-./scripts/test-all.sh
+# Run all e2e suites
+./tests/e2e/run-all.sh
+
+# Run a single suite
+./tests/e2e/test-queue.sh
 ```
 
-Builds the CLI, checks the emulator is reachable, then runs through:
+The e2e tests live in `tests/e2e/` and are split by surface:
 
-- **Templates** — `list` and `show`
-- **Queue send** — inline body and template
-- **Queue peek** — non-destructive read
-- **Queue receive** — destructive read
-- **Session queue** — send with `--session`
-- **Topic send** — inline body and template
-- **Topic peek** — from subscription
-- **Topic receive** — from both `sub-1` and `sub-2`
-- **List subscriptions** — management API
-- **Edge cases** — empty queue timeout, `--body`/`--template` mutual exclusion
+| File | Coverage |
+|------|----------|
+| `test-templates.sh` | `template list`, `template show` |
+| `test-queue.sh` | Queue send, peek, receive, sessions |
+| `test-topic.sh` | Topic send, peek, receive, list-subscriptions |
+| `test-info.sh` | Queue/topic/subscription info, message count verification |
+| `test-edge-cases.sh` | Empty queue timeout, `--body`/`--template` mutual exclusion |
 
-Results are printed as pass/fail with a summary at the end.
+`run-all.sh` builds the CLI, checks the emulator, then runs every `test-*.sh` suite in order.
 
 ### Emulator connection string
 
@@ -352,7 +353,7 @@ The emulator uses a static connection string with `UseDevelopmentEmulator=true`,
 Endpoint=sb://localhost;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true
 ```
 
-The test config is at [scripts/test-config.yaml](scripts/test-config.yaml).
+The test config is at [tests/e2e/test-config.yaml](tests/e2e/test-config.yaml).
 
 ## License
 
