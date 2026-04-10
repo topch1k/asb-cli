@@ -98,6 +98,12 @@ pub enum QueueAction {
         #[arg(long, default_value = "30")]
         timeout: u64,
     },
+    /// Show queue metadata and message counts
+    Info {
+        /// Queue name
+        #[arg(long)]
+        queue: String,
+    },
 }
 
 #[derive(Subcommand)]
@@ -169,6 +175,16 @@ pub enum TopicAction {
         /// Topic name
         #[arg(long)]
         topic: String,
+    },
+    /// Show topic or subscription metadata and message counts
+    Info {
+        /// Topic name
+        #[arg(long)]
+        topic: String,
+
+        /// Subscription name (if omitted, shows topic info)
+        #[arg(long)]
+        subscription: Option<String>,
     },
 }
 

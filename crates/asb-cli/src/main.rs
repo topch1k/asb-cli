@@ -8,6 +8,7 @@ use anyhow::{bail, Result};
 use clap::Parser;
 
 use asb_core::connection;
+use asb_core::info;
 use asb_core::message::build_message;
 use asb_core::queue;
 use asb_core::topic;
@@ -122,6 +123,11 @@ async fn handle_queue(
                 .await
                 .map_err(|e| asb_core::error::AsbError::Connection(e.to_string()))?;
         }
+        QueueAction::Info { queue } => {
+            let conn_config = connection::parse_connection_string(&app_config.connection_string)?;
+            let entity_info = info::get_queue_info(&conn_config, &queue).await?;
+            println!("{}", info::format_entity_info(&entity_info));
+        }
     }
     Ok(())
 }
@@ -229,6 +235,18 @@ async fn handle_topic(
                     println!("  - {sub}");
                 }
             }
+        }
+        TopicAction::Info {
+            topic,
+            subscription,
+        } => {
+            let conn_config = connection::parse_connection_string(&app_config.connection_string)?;
+            let entity_info = if let Some(sub) = subscription {
+                info::get_subscription_info(&conn_config, &topic, &sub).await?
+            } else {
+                info::get_topic_info(&conn_config, &topic).await?
+            };
+            println!("{}", info::format_entity_info(&entity_info));
         }
     }
     Ok(())
