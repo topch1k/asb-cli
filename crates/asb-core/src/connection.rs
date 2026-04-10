@@ -60,8 +60,7 @@ pub fn parse_connection_string(conn_str: &str) -> Result<ConnectionConfig, AsbEr
     let endpoint = endpoint.ok_or_else(|| AsbError::Config("missing Endpoint".into()))?;
     let key_name =
         key_name.ok_or_else(|| AsbError::Config("missing SharedAccessKeyName".into()))?;
-    let key_value =
-        key_value.ok_or_else(|| AsbError::Config("missing SharedAccessKey".into()))?;
+    let key_value = key_value.ok_or_else(|| AsbError::Config("missing SharedAccessKey".into()))?;
 
     // Extract hostname from endpoint like "sb://mynamespace.servicebus.windows.net/"
     let hostname = endpoint
@@ -170,11 +169,8 @@ mod tests {
             key_value: "abc123==".into(),
             use_emulator: false,
         };
-        let token = generate_sas_token(
-            &config,
-            "https://myns.servicebus.windows.net/myqueue",
-            3600,
-        );
+        let token =
+            generate_sas_token(&config, "https://myns.servicebus.windows.net/myqueue", 3600);
         assert!(token.starts_with("SharedAccessSignature sr="));
         assert!(token.contains("&skn=RootManage"));
     }

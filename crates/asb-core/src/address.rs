@@ -28,10 +28,7 @@ mod tests {
 
     #[test]
     fn queue_address_with_dlq() {
-        assert_eq!(
-            queue_address("my-queue", true),
-            "my-queue/$deadletterqueue"
-        );
+        assert_eq!(queue_address("my-queue", true), "my-queue/$deadletterqueue");
     }
 
     #[test]

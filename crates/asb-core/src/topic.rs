@@ -128,11 +128,8 @@ pub async fn peek_subscription(
             Err(_) => break,
         };
 
-        let output = format_message_output(
-            delivery.body(),
-            &delivery.message().properties,
-            i as usize,
-        );
+        let output =
+            format_message_output(delivery.body(), &delivery.message().properties, i as usize);
 
         // Release instead of accept — non-destructive peek
         receiver

@@ -40,10 +40,7 @@ pub fn format_message_output(
 ) -> String {
     let mut output = serde_json::Map::new();
 
-    output.insert(
-        "index".to_string(),
-        serde_json::Value::Number(index.into()),
-    );
+    output.insert("index".to_string(), serde_json::Value::Number(index.into()));
 
     if let Some(props) = properties {
         let mut props_map = serde_json::Map::new();

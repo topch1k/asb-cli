@@ -129,8 +129,7 @@ fn parse_entity_info(xml: &str, name: &str) -> Result<EntityInfo, AsbError> {
                             info.transfer_message_count = text.parse().unwrap_or(0);
                         }
                         "TransferDeadLetterMessageCount" => {
-                            info.transfer_dead_letter_message_count =
-                                text.parse().unwrap_or(0);
+                            info.transfer_dead_letter_message_count = text.parse().unwrap_or(0);
                         }
                         _ => {}
                     }
@@ -177,7 +176,10 @@ pub fn format_entity_info(info: &EntityInfo) -> String {
     lines.push(format!("Size (bytes): {}", info.size_in_bytes));
     lines.push(String::new());
     lines.push("Message counts:".to_string());
-    lines.push(format!("  Active:                {}", info.active_message_count));
+    lines.push(format!(
+        "  Active:                {}",
+        info.active_message_count
+    ));
     lines.push(format!(
         "  Dead letter:           {}",
         info.dead_letter_message_count
