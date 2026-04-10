@@ -4,7 +4,7 @@ use quick_xml::Reader;
 use crate::connection::ConnectionConfig;
 use crate::error::AsbError;
 
-#[derive(Debug, Default)]
+#[derive(Debug, Default, serde::Serialize)]
 pub struct EntityInfo {
     pub name: String,
     pub active_message_count: i64,

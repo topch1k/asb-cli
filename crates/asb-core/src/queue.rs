@@ -32,22 +32,23 @@ pub async fn send_to_queue(
     Ok(())
 }
 
+/// Short timeout for draining already-available messages from the broker.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(1);
+
 pub async fn receive_from_queue(
     session: &mut SessionHandle<()>,
     queue: &str,
     _session_id: Option<&str>,
     deadletter: bool,
     count: Option<u32>,
-    listen: bool,
-    recv_timeout: Duration,
-) -> Result<Vec<String>, AsbError> {
+    mut on_message: impl FnMut(String),
+) -> Result<(), AsbError> {
     let address = queue_address(queue, deadletter);
 
     let mut receiver = Receiver::attach(session, "asb-cli-receiver", &address)
         .await
         .map_err(|e| AsbError::Receive(e.to_string()))?;
 
-    let mut messages = Vec::new();
     let mut received = 0u32;
 
     loop {
@@ -57,21 +58,9 @@ pub async fn receive_from_queue(
             }
         }
 
-        let delivery = match timeout(recv_timeout, receiver.recv::<Body<Value>>()).await {
+        let delivery = match timeout(DRAIN_TIMEOUT, receiver.recv::<Body<Value>>()).await {
             Ok(Ok(delivery)) => delivery,
-            Ok(Err(e)) => {
-                if listen {
-                    eprintln!("receive error: {e}, retrying...");
-                    continue;
-                }
-                break;
-            }
-            Err(_) => {
-                if listen && count.is_none() {
-                    continue;
-                }
-                break;
-            }
+            Ok(Err(_)) | Err(_) => break,
         };
 
         let output = format_message_output(
@@ -85,8 +74,7 @@ pub async fn receive_from_queue(
             .await
             .map_err(|e| AsbError::Receive(e.to_string()))?;
 
-        println!("{output}");
-        messages.push(output);
+        on_message(output);
         received += 1;
     }
 
@@ -95,7 +83,7 @@ pub async fn receive_from_queue(
         .await
         .map_err(|e| AsbError::Receive(e.to_string()))?;
 
-    Ok(messages)
+    Ok(())
 }
 
 pub async fn peek_queue(
@@ -104,8 +92,8 @@ pub async fn peek_queue(
     _session_id: Option<&str>,
     deadletter: bool,
     count: Option<u32>,
-    recv_timeout: Duration,
-) -> Result<Vec<String>, AsbError> {
+    mut on_message: impl FnMut(String),
+) -> Result<(), AsbError> {
     let address = queue_address(queue, deadletter);
     let max = count.unwrap_or(1);
 
@@ -113,10 +101,8 @@ pub async fn peek_queue(
         .await
         .map_err(|e| AsbError::Receive(e.to_string()))?;
 
-    let mut messages = Vec::new();
-
     for i in 0..max {
-        let delivery = match timeout(recv_timeout, receiver.recv::<Body<Value>>()).await {
+        let delivery = match timeout(DRAIN_TIMEOUT, receiver.recv::<Body<Value>>()).await {
             Ok(Ok(delivery)) => delivery,
             Ok(Err(e)) => {
                 eprintln!("peek error: {e}");
@@ -134,8 +120,7 @@ pub async fn peek_queue(
             .await
             .map_err(|e| AsbError::Receive(e.to_string()))?;
 
-        println!("{output}");
-        messages.push(output);
+        on_message(output);
     }
 
     receiver
@@ -143,5 +128,5 @@ pub async fn peek_queue(
         .await
         .map_err(|e| AsbError::Receive(e.to_string()))?;
 
-    Ok(messages)
+    Ok(())
 }

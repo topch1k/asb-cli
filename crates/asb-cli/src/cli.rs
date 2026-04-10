@@ -1,4 +1,15 @@
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
+
+#[derive(Debug, Clone, Copy, Default, ValueEnum)]
+pub enum OutputFormat {
+    /// Human-readable text output (default)
+    #[default]
+    Text,
+    /// Machine-readable JSON output
+    Json,
+    /// Tabular output
+    Table,
+}
 
 #[derive(Parser)]
 #[command(name = "asb-cli", about = "Azure Service Bus AMQP 1.0 CLI client")]
@@ -6,6 +17,14 @@ pub struct Cli {
     /// Path to config file (default: ~/.asb-cli/config.yaml)
     #[arg(long, global = true)]
     pub config: Option<String>,
+
+    /// Output format
+    #[arg(short, long, global = true, value_enum, default_value_t = OutputFormat::Text)]
+    pub output: OutputFormat,
+
+    /// Show full message bodies in table output (no truncation)
+    #[arg(long, global = true)]
+    pub full: bool,
 
     #[command(subcommand)]
     pub command: Commands,
@@ -67,14 +86,6 @@ pub enum QueueAction {
         /// Number of messages to receive
         #[arg(long)]
         count: Option<u32>,
-
-        /// Continuously listen for messages (Ctrl+C to stop)
-        #[arg(long)]
-        listen: bool,
-
-        /// Receive timeout in seconds per message
-        #[arg(long, default_value = "30")]
-        timeout: u64,
     },
     /// Peek (non-destructive read) messages from a queue
     Peek {
@@ -93,10 +104,6 @@ pub enum QueueAction {
         /// Number of messages to peek (default: 1)
         #[arg(long)]
         count: Option<u32>,
-
-        /// Peek timeout in seconds per message
-        #[arg(long, default_value = "30")]
-        timeout: u64,
     },
     /// Show queue metadata and message counts
     Info {
@@ -139,14 +146,6 @@ pub enum TopicAction {
         /// Number of messages to receive
         #[arg(long)]
         count: Option<u32>,
-
-        /// Continuously listen for messages (Ctrl+C to stop)
-        #[arg(long)]
-        listen: bool,
-
-        /// Receive timeout in seconds per message
-        #[arg(long, default_value = "30")]
-        timeout: u64,
     },
     /// Peek (non-destructive read) messages from a topic subscription
     Peek {
@@ -165,10 +164,6 @@ pub enum TopicAction {
         /// Number of messages to peek (default: 1)
         #[arg(long)]
         count: Option<u32>,
-
-        /// Peek timeout in seconds per message
-        #[arg(long, default_value = "30")]
-        timeout: u64,
     },
     /// List subscriptions for a topic
     ListSubscriptions {
