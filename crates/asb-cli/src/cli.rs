@@ -26,8 +26,12 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub full: bool,
 
+    /// Launch interactive TUI mode (cannot be combined with a subcommand)
+    #[arg(short, long, global = true)]
+    pub interactive: bool,
+
     #[command(subcommand)]
-    pub command: Commands,
+    pub command: Option<Commands>,
 }
 
 #[derive(Subcommand)]
