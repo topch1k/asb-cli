@@ -28,16 +28,24 @@ use crate::template;
 
 /// Run an async block with an AMQP connection/session, always cleaning up
 /// both the session and connection regardless of whether the block succeeds.
+/// The body is evaluated inside an inner async block so that `?` does not
+/// bypass cleanup.
 macro_rules! with_connection {
     ($conn_str:expr, |$session:ident| $body:expr) => {{
         let conn_config = connection::parse_connection_string($conn_str)?;
         let (mut _connection, mut $session) = connection::connect(&conn_config).await?;
-        let result = $body;
+        let result: Result<_> = async { $body }.await;
         let _ = $session.end().await;
         let _ = _connection.close().await;
         result
     }};
 }
+
+// ---------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
+
+const REQUIRED_MARKER: &str = " (required)";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -351,12 +359,31 @@ impl App {
     }
 
     fn submit_form(&mut self) {
-        // Validate required fields
-        for field in &self.form_fields {
-            if field.required && field.value.trim().is_empty() {
-                return;
+        // Clear any previous validation markers
+        for field in &mut self.form_fields {
+            if let Some(label) = field.label.strip_suffix(REQUIRED_MARKER) {
+                field.label = label.into();
             }
         }
+
+        // Validate required fields and mark missing ones
+        let mut first_missing = None;
+        for (index, field) in self.form_fields.iter_mut().enumerate() {
+            if field.required && field.value.trim().is_empty() {
+                if !field.label.ends_with(REQUIRED_MARKER) {
+                    field.label.push_str(REQUIRED_MARKER);
+                }
+                if first_missing.is_none() {
+                    first_missing = Some(index);
+                }
+            }
+        }
+
+        if let Some(index) = first_missing {
+            self.form_focused = index;
+            return;
+        }
+
         if let Screen::InputForm(ref op) = self.screen {
             let op = op.clone();
             self.screen = Screen::Executing(op);
@@ -426,8 +453,8 @@ impl App {
 
         with_connection!(&self.config.connection_string, |session_amqp| {
             let message = build_message(&payload, session.as_deref())?;
-            let r = queue::send_to_queue(&mut session_amqp, &queue_name, message).await;
-            r
+            queue::send_to_queue(&mut session_amqp, &queue_name, message).await?;
+            Ok(())
         })?;
         Ok(format!("Message sent to queue '{queue_name}'"))
     }
@@ -448,7 +475,8 @@ impl App {
                 count,
                 |msg| messages.push(msg),
             )
-            .await
+            .await?;
+            Ok(())
         })?;
 
         if messages.is_empty() {
@@ -474,7 +502,8 @@ impl App {
                 count,
                 |msg| messages.push(msg),
             )
-            .await
+            .await?;
+            Ok(())
         })?;
 
         if messages.is_empty() {
@@ -499,8 +528,8 @@ impl App {
 
         with_connection!(&self.config.connection_string, |session_amqp| {
             let message = build_message(&payload, None)?;
-            let r = topic::send_to_topic(&mut session_amqp, &topic_name, message).await;
-            r
+            topic::send_to_topic(&mut session_amqp, &topic_name, message).await?;
+            Ok(())
         })?;
         Ok(format!("Message sent to topic '{topic_name}'"))
     }
@@ -521,7 +550,8 @@ impl App {
                 count,
                 |msg| messages.push(msg),
             )
-            .await
+            .await?;
+            Ok(())
         })?;
 
         if messages.is_empty() {
@@ -547,7 +577,8 @@ impl App {
                 count,
                 |msg| messages.push(msg),
             )
-            .await
+            .await?;
+            Ok(())
         })?;
 
         if messages.is_empty() {
@@ -712,12 +743,19 @@ impl App {
 
         for (i, field) in self.form_fields.iter().enumerate() {
             let is_focused = i == self.form_focused;
+            let has_validation_error = field.label.ends_with(REQUIRED_MARKER);
             let value_style = if is_focused {
                 Style::default()
                     .fg(Color::Yellow)
                     .add_modifier(Modifier::BOLD)
             } else {
                 Style::default().fg(Color::White)
+            };
+
+            let label_style = if has_validation_error {
+                Style::default().fg(Color::Red)
+            } else {
+                Style::default().fg(Color::Gray)
             };
 
             let req_mark = if field.required { "*" } else { " " };
@@ -737,7 +775,7 @@ impl App {
             let line = Line::from(vec![
                 Span::styled(
                     format!("{:>16}{} ", field.label, req_mark),
-                    Style::default().fg(Color::Gray),
+                    label_style,
                 ),
                 Span::styled(display_value, value_style),
             ]);
@@ -848,19 +886,30 @@ fn format_messages(messages: &[String]) -> String {
 // ---------------------------------------------------------------------------
 
 pub async fn run_interactive(config: AppConfig, template_dir: PathBuf) -> Result<()> {
-    // Setup terminal
+    // Setup terminal — roll back on partial failure
     enable_raw_mode()?;
-    let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen)?;
-    let backend = CrosstermBackend::new(stdout);
-    let mut terminal = Terminal::new(backend)?;
+
+    if let Err(e) = execute!(io::stdout(), EnterAlternateScreen) {
+        let _ = disable_raw_mode();
+        return Err(e.into());
+    }
+
+    let backend = CrosstermBackend::new(io::stdout());
+    let mut terminal = match Terminal::new(backend) {
+        Ok(t) => t,
+        Err(e) => {
+            let _ = execute!(io::stdout(), LeaveAlternateScreen);
+            let _ = disable_raw_mode();
+            return Err(e.into());
+        }
+    };
 
     // Ensure terminal is restored on panic
     let original_hook = Arc::new(std::panic::take_hook());
     let hook_clone = Arc::clone(&original_hook);
     std::panic::set_hook(Box::new(move |info| {
         let _ = disable_raw_mode();
-        let _ = execute!(io::stdout(), LeaveAlternateScreen);
+        let _ = execute!(io::stdout(), LeaveAlternateScreen, crossterm::cursor::Show);
         hook_clone(info);
     }));
 
