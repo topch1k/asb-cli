@@ -1,5 +1,6 @@
 mod cli;
 mod config;
+mod interactive;
 mod output;
 mod template;
 
@@ -21,17 +22,22 @@ async fn main() -> Result<()> {
     let app_config = load_config(cli.config.as_deref())?;
     let template_dir = resolve_template_dir(&app_config, cli.config.as_deref());
 
+    if cli.interactive {
+        return interactive::run_interactive(app_config, template_dir).await;
+    }
+
     let format = cli.output;
     let full = cli.full;
 
     match cli.command {
-        Commands::Queue { action } => {
+        Some(Commands::Queue { action }) => {
             handle_queue(action, &app_config, &template_dir, format, full).await?
         }
-        Commands::Topic { action } => {
+        Some(Commands::Topic { action }) => {
             handle_topic(action, &app_config, &template_dir, format, full).await?
         }
-        Commands::Template { action } => handle_template(action, &template_dir, format)?,
+        Some(Commands::Template { action }) => handle_template(action, &template_dir, format)?,
+        None => bail!("no command provided; use --interactive for interactive mode or provide a command"),
     }
 
     Ok(())

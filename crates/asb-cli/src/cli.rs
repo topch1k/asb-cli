@@ -26,8 +26,12 @@ pub struct Cli {
     #[arg(long, global = true)]
     pub full: bool,
 
+    /// Launch interactive TUI mode
+    #[arg(short, long)]
+    pub interactive: bool,
+
     #[command(subcommand)]
-    pub command: Commands,
+    pub command: Option<Commands>,
 }
 
 #[derive(Subcommand)]

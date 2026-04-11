@@ -1,0 +1,954 @@
+use std::io;
+use std::path::PathBuf;
+
+use anyhow::{bail, Result};
+use crossterm::{
+    event::{self, Event, KeyCode, KeyEventKind},
+    execute,
+    terminal::{disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen},
+};
+use ratatui::{
+    backend::CrosstermBackend,
+    layout::{Constraint, Direction, Layout, Rect},
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap},
+    Frame, Terminal,
+};
+
+use asb_core::{connection, info, message::build_message, queue, topic};
+
+use crate::config::AppConfig;
+use crate::template;
+
+// ---------------------------------------------------------------------------
+// Types
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+enum Operation {
+    QueueSend,
+    QueueReceive,
+    QueuePeek,
+    QueueInfo,
+    TopicSend,
+    TopicReceive,
+    TopicPeek,
+    TopicListSubscriptions,
+    TopicInfo,
+    TemplateList,
+    TemplateShow,
+}
+
+impl Operation {
+    fn title(&self) -> &str {
+        match self {
+            Self::QueueSend => "Queue › Send",
+            Self::QueueReceive => "Queue › Receive",
+            Self::QueuePeek => "Queue › Peek",
+            Self::QueueInfo => "Queue › Info",
+            Self::TopicSend => "Topic › Send",
+            Self::TopicReceive => "Topic › Receive",
+            Self::TopicPeek => "Topic › Peek",
+            Self::TopicListSubscriptions => "Topic › List Subscriptions",
+            Self::TopicInfo => "Topic › Info",
+            Self::TemplateList => "Template › List",
+            Self::TemplateShow => "Template › Show",
+        }
+    }
+
+    fn parent_screen(&self) -> Screen {
+        match self {
+            Self::QueueSend | Self::QueueReceive | Self::QueuePeek | Self::QueueInfo => {
+                Screen::QueueMenu
+            }
+            Self::TopicSend
+            | Self::TopicReceive
+            | Self::TopicPeek
+            | Self::TopicListSubscriptions
+            | Self::TopicInfo => Screen::TopicMenu,
+            Self::TemplateList | Self::TemplateShow => Screen::TemplateMenu,
+        }
+    }
+}
+
+enum Screen {
+    MainMenu,
+    QueueMenu,
+    TopicMenu,
+    TemplateMenu,
+    InputForm(Operation),
+    Executing(Operation),
+    ResultView {
+        text: String,
+        is_error: bool,
+    },
+}
+
+struct FormField {
+    label: String,
+    value: String,
+    required: bool,
+    is_bool: bool,
+}
+
+impl FormField {
+    fn text(label: &str, required: bool) -> Self {
+        Self {
+            label: label.to_string(),
+            value: String::new(),
+            required,
+            is_bool: false,
+        }
+    }
+
+    fn toggle(label: &str) -> Self {
+        Self {
+            label: label.to_string(),
+            value: "false".to_string(),
+            required: false,
+            is_bool: true,
+        }
+    }
+
+    fn is_toggled(&self) -> bool {
+        self.value == "true"
+    }
+
+    fn toggle_value(&mut self) {
+        self.value = if self.is_toggled() { "false" } else { "true" }.to_string();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// App state
+// ---------------------------------------------------------------------------
+
+struct App {
+    screen: Screen,
+    menu_state: ListState,
+    form_fields: Vec<FormField>,
+    form_focused: usize,
+    result_scroll: u16,
+    config: AppConfig,
+    template_dir: PathBuf,
+    should_quit: bool,
+}
+
+impl App {
+    fn new(config: AppConfig, template_dir: PathBuf) -> Self {
+        let mut menu_state = ListState::default();
+        menu_state.select(Some(0));
+        Self {
+            screen: Screen::MainMenu,
+            menu_state,
+            form_fields: Vec::new(),
+            form_focused: 0,
+            result_scroll: 0,
+            config,
+            template_dir,
+            should_quit: false,
+        }
+    }
+
+    // ----- menu helpers ----------------------------------------------------
+
+    fn menu_items(&self) -> Vec<&'static str> {
+        match &self.screen {
+            Screen::MainMenu => vec![
+                "Queue Operations",
+                "Topic Operations",
+                "Template Operations",
+                "Quit",
+            ],
+            Screen::QueueMenu => vec!["Send", "Receive", "Peek", "Info", "← Back"],
+            Screen::TopicMenu => vec![
+                "Send",
+                "Receive",
+                "Peek",
+                "List Subscriptions",
+                "Info",
+                "← Back",
+            ],
+            Screen::TemplateMenu => vec!["List", "Show", "← Back"],
+            _ => vec![],
+        }
+    }
+
+    fn menu_title(&self) -> &'static str {
+        match &self.screen {
+            Screen::MainMenu => "Main Menu",
+            Screen::QueueMenu => "Queue Operations",
+            Screen::TopicMenu => "Topic Operations",
+            Screen::TemplateMenu => "Template Operations",
+            _ => "",
+        }
+    }
+
+    // ----- navigation ------------------------------------------------------
+
+    fn navigate_to_menu(&mut self, screen: Screen) {
+        self.screen = screen;
+        self.menu_state.select(Some(0));
+    }
+
+    fn navigate_to_form(&mut self, op: Operation) {
+        self.form_fields = build_form_fields(&op);
+        self.form_focused = 0;
+        if self.form_fields.is_empty() {
+            self.screen = Screen::Executing(op);
+        } else {
+            self.screen = Screen::InputForm(op);
+        }
+    }
+
+    // ----- key handling ----------------------------------------------------
+
+    fn handle_key(&mut self, code: KeyCode) {
+        match &self.screen {
+            Screen::MainMenu
+            | Screen::QueueMenu
+            | Screen::TopicMenu
+            | Screen::TemplateMenu => self.handle_menu_key(code),
+            Screen::InputForm(_) => self.handle_form_key(code),
+            Screen::ResultView { .. } => self.handle_result_key(code),
+            Screen::Executing(_) => {}
+        }
+    }
+
+    fn handle_menu_key(&mut self, code: KeyCode) {
+        let count = self.menu_items().len();
+        match code {
+            KeyCode::Up | KeyCode::Char('k') => {
+                let i = self.menu_state.selected().unwrap_or(0);
+                let next = if i == 0 { count.saturating_sub(1) } else { i - 1 };
+                self.menu_state.select(Some(next));
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                let i = self.menu_state.selected().unwrap_or(0);
+                let next = if i >= count - 1 { 0 } else { i + 1 };
+                self.menu_state.select(Some(next));
+            }
+            KeyCode::Enter => self.handle_menu_select(),
+            KeyCode::Esc => self.handle_menu_back(),
+            KeyCode::Char('q') => {
+                if matches!(self.screen, Screen::MainMenu) {
+                    self.should_quit = true;
+                } else {
+                    self.handle_menu_back();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_menu_select(&mut self) {
+        let sel = self.menu_state.selected().unwrap_or(0);
+        match &self.screen {
+            Screen::MainMenu => match sel {
+                0 => self.navigate_to_menu(Screen::QueueMenu),
+                1 => self.navigate_to_menu(Screen::TopicMenu),
+                2 => self.navigate_to_menu(Screen::TemplateMenu),
+                3 => self.should_quit = true,
+                _ => {}
+            },
+            Screen::QueueMenu => match sel {
+                0 => self.navigate_to_form(Operation::QueueSend),
+                1 => self.navigate_to_form(Operation::QueueReceive),
+                2 => self.navigate_to_form(Operation::QueuePeek),
+                3 => self.navigate_to_form(Operation::QueueInfo),
+                4 => self.navigate_to_menu(Screen::MainMenu),
+                _ => {}
+            },
+            Screen::TopicMenu => match sel {
+                0 => self.navigate_to_form(Operation::TopicSend),
+                1 => self.navigate_to_form(Operation::TopicReceive),
+                2 => self.navigate_to_form(Operation::TopicPeek),
+                3 => self.navigate_to_form(Operation::TopicListSubscriptions),
+                4 => self.navigate_to_form(Operation::TopicInfo),
+                5 => self.navigate_to_menu(Screen::MainMenu),
+                _ => {}
+            },
+            Screen::TemplateMenu => match sel {
+                0 => self.navigate_to_form(Operation::TemplateList),
+                1 => self.navigate_to_form(Operation::TemplateShow),
+                2 => self.navigate_to_menu(Screen::MainMenu),
+                _ => {}
+            },
+            _ => {}
+        }
+    }
+
+    fn handle_menu_back(&mut self) {
+        match &self.screen {
+            Screen::QueueMenu | Screen::TopicMenu | Screen::TemplateMenu => {
+                self.navigate_to_menu(Screen::MainMenu);
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_form_key(&mut self, code: KeyCode) {
+        match code {
+            KeyCode::Esc => {
+                if let Screen::InputForm(ref op) = self.screen {
+                    let parent = op.parent_screen();
+                    self.navigate_to_menu(parent);
+                }
+            }
+            KeyCode::Tab | KeyCode::Down => {
+                if self.form_focused < self.form_fields.len().saturating_sub(1) {
+                    self.form_focused += 1;
+                }
+            }
+            KeyCode::BackTab | KeyCode::Up => {
+                self.form_focused = self.form_focused.saturating_sub(1);
+            }
+            KeyCode::Enter => self.submit_form(),
+            KeyCode::Char(' ') => {
+                if let Some(field) = self.form_fields.get_mut(self.form_focused) {
+                    if field.is_bool {
+                        field.toggle_value();
+                    } else {
+                        field.value.push(' ');
+                    }
+                }
+            }
+            KeyCode::Char(c) => {
+                if let Some(field) = self.form_fields.get_mut(self.form_focused) {
+                    if !field.is_bool {
+                        field.value.push(c);
+                    }
+                }
+            }
+            KeyCode::Backspace => {
+                if let Some(field) = self.form_fields.get_mut(self.form_focused) {
+                    if !field.is_bool {
+                        field.value.pop();
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn submit_form(&mut self) {
+        // Validate required fields
+        for field in &self.form_fields {
+            if field.required && field.value.trim().is_empty() {
+                return;
+            }
+        }
+        if let Screen::InputForm(ref op) = self.screen {
+            let op = op.clone();
+            self.screen = Screen::Executing(op);
+        }
+    }
+
+    fn handle_result_key(&mut self, code: KeyCode) {
+        match code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                self.navigate_to_menu(Screen::MainMenu);
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.result_scroll = self.result_scroll.saturating_sub(1);
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.result_scroll = self.result_scroll.saturating_add(1);
+            }
+            _ => {}
+        }
+    }
+
+    // ----- field access helpers --------------------------------------------
+
+    fn field_value(&self, label_prefix: &str) -> Option<String> {
+        self.form_fields
+            .iter()
+            .find(|f| f.label.starts_with(label_prefix))
+            .map(|f| f.value.trim().to_string())
+            .filter(|v| !v.is_empty())
+    }
+
+    fn bool_field(&self, label: &str) -> bool {
+        self.form_fields
+            .iter()
+            .find(|f| f.label == label)
+            .is_some_and(|f| f.is_toggled())
+    }
+
+    // ----- operation execution ---------------------------------------------
+
+    async fn execute_current_operation(&self) -> Result<String> {
+        let op = match self.screen {
+            Screen::Executing(ref op) => op.clone(),
+            _ => bail!("not in executing state"),
+        };
+        match op {
+            Operation::QueueSend => self.exec_queue_send().await,
+            Operation::QueueReceive => self.exec_queue_receive().await,
+            Operation::QueuePeek => self.exec_queue_peek().await,
+            Operation::QueueInfo => self.exec_queue_info().await,
+            Operation::TopicSend => self.exec_topic_send().await,
+            Operation::TopicReceive => self.exec_topic_receive().await,
+            Operation::TopicPeek => self.exec_topic_peek().await,
+            Operation::TopicListSubscriptions => self.exec_topic_list_subs().await,
+            Operation::TopicInfo => self.exec_topic_info().await,
+            Operation::TemplateList => self.exec_template_list(),
+            Operation::TemplateShow => self.exec_template_show(),
+        }
+    }
+
+    async fn exec_queue_send(&self) -> Result<String> {
+        let queue_name = self.field_value("Queue").unwrap();
+        let session = self.field_value("Session");
+        let body = self.field_value("Body");
+        let tpl = self.field_value("Template");
+        let payload = resolve_payload(body, tpl, &self.template_dir)?;
+
+        let conn = connection::parse_connection_string(&self.config.connection_string)?;
+        let (mut connection, mut session_amqp) = connection::connect(&conn).await?;
+
+        let message = build_message(&payload, session.as_deref())?;
+        queue::send_to_queue(&mut session_amqp, &queue_name, message).await?;
+
+        session_amqp
+            .end()
+            .await
+            .map_err(|e| asb_core::error::AsbError::Connection(e.to_string()))?;
+        connection
+            .close()
+            .await
+            .map_err(|e| asb_core::error::AsbError::Connection(e.to_string()))?;
+
+        Ok(format!("Message sent to queue '{queue_name}'"))
+    }
+
+    async fn exec_queue_receive(&self) -> Result<String> {
+        let queue_name = self.field_value("Queue").unwrap();
+        let session = self.field_value("Session");
+        let deadletter = self.bool_field("Dead Letter");
+        let count = self.field_value("Count").and_then(|s| s.parse::<u32>().ok());
+
+        let conn = connection::parse_connection_string(&self.config.connection_string)?;
+        let (mut connection, mut session_amqp) = connection::connect(&conn).await?;
+
+        let mut messages = Vec::new();
+        queue::receive_from_queue(
+            &mut session_amqp,
+            &queue_name,
+            session.as_deref(),
+            deadletter,
+            count,
+            |msg| messages.push(msg),
+        )
+        .await?;
+
+        session_amqp
+            .end()
+            .await
+            .map_err(|e| asb_core::error::AsbError::Connection(e.to_string()))?;
+        connection
+            .close()
+            .await
+            .map_err(|e| asb_core::error::AsbError::Connection(e.to_string()))?;
+
+        if messages.is_empty() {
+            Ok("No messages received".to_string())
+        } else {
+            Ok(format_messages(&messages))
+        }
+    }
+
+    async fn exec_queue_peek(&self) -> Result<String> {
+        let queue_name = self.field_value("Queue").unwrap();
+        let session = self.field_value("Session");
+        let deadletter = self.bool_field("Dead Letter");
+        let count = self.field_value("Count").and_then(|s| s.parse::<u32>().ok());
+
+        let conn = connection::parse_connection_string(&self.config.connection_string)?;
+        let (mut connection, mut session_amqp) = connection::connect(&conn).await?;
+
+        let mut messages = Vec::new();
+        queue::peek_queue(
+            &mut session_amqp,
+            &queue_name,
+            session.as_deref(),
+            deadletter,
+            count,
+            |msg| messages.push(msg),
+        )
+        .await?;
+
+        session_amqp
+            .end()
+            .await
+            .map_err(|e| asb_core::error::AsbError::Connection(e.to_string()))?;
+        connection
+            .close()
+            .await
+            .map_err(|e| asb_core::error::AsbError::Connection(e.to_string()))?;
+
+        if messages.is_empty() {
+            Ok("No messages found".to_string())
+        } else {
+            Ok(format_messages(&messages))
+        }
+    }
+
+    async fn exec_queue_info(&self) -> Result<String> {
+        let queue_name = self.field_value("Queue").unwrap();
+        let conn = connection::parse_connection_string(&self.config.connection_string)?;
+        let entity = info::get_queue_info(&conn, &queue_name).await?;
+        Ok(info::format_entity_info(&entity))
+    }
+
+    async fn exec_topic_send(&self) -> Result<String> {
+        let topic_name = self.field_value("Topic").unwrap();
+        let body = self.field_value("Body");
+        let tpl = self.field_value("Template");
+        let payload = resolve_payload(body, tpl, &self.template_dir)?;
+
+        let conn = connection::parse_connection_string(&self.config.connection_string)?;
+        let (mut connection, mut session_amqp) = connection::connect(&conn).await?;
+
+        let message = build_message(&payload, None)?;
+        topic::send_to_topic(&mut session_amqp, &topic_name, message).await?;
+
+        session_amqp
+            .end()
+            .await
+            .map_err(|e| asb_core::error::AsbError::Connection(e.to_string()))?;
+        connection
+            .close()
+            .await
+            .map_err(|e| asb_core::error::AsbError::Connection(e.to_string()))?;
+
+        Ok(format!("Message sent to topic '{topic_name}'"))
+    }
+
+    async fn exec_topic_receive(&self) -> Result<String> {
+        let topic_name = self.field_value("Topic").unwrap();
+        let sub = self.field_value("Subscription").unwrap();
+        let deadletter = self.bool_field("Dead Letter");
+        let count = self.field_value("Count").and_then(|s| s.parse::<u32>().ok());
+
+        let conn = connection::parse_connection_string(&self.config.connection_string)?;
+        let (mut connection, mut session_amqp) = connection::connect(&conn).await?;
+
+        let mut messages = Vec::new();
+        topic::receive_from_subscription(
+            &mut session_amqp,
+            &topic_name,
+            &sub,
+            deadletter,
+            count,
+            |msg| messages.push(msg),
+        )
+        .await?;
+
+        session_amqp
+            .end()
+            .await
+            .map_err(|e| asb_core::error::AsbError::Connection(e.to_string()))?;
+        connection
+            .close()
+            .await
+            .map_err(|e| asb_core::error::AsbError::Connection(e.to_string()))?;
+
+        if messages.is_empty() {
+            Ok("No messages received".to_string())
+        } else {
+            Ok(format_messages(&messages))
+        }
+    }
+
+    async fn exec_topic_peek(&self) -> Result<String> {
+        let topic_name = self.field_value("Topic").unwrap();
+        let sub = self.field_value("Subscription").unwrap();
+        let deadletter = self.bool_field("Dead Letter");
+        let count = self.field_value("Count").and_then(|s| s.parse::<u32>().ok());
+
+        let conn = connection::parse_connection_string(&self.config.connection_string)?;
+        let (mut connection, mut session_amqp) = connection::connect(&conn).await?;
+
+        let mut messages = Vec::new();
+        topic::peek_subscription(
+            &mut session_amqp,
+            &topic_name,
+            &sub,
+            deadletter,
+            count,
+            |msg| messages.push(msg),
+        )
+        .await?;
+
+        session_amqp
+            .end()
+            .await
+            .map_err(|e| asb_core::error::AsbError::Connection(e.to_string()))?;
+        connection
+            .close()
+            .await
+            .map_err(|e| asb_core::error::AsbError::Connection(e.to_string()))?;
+
+        if messages.is_empty() {
+            Ok("No messages found".to_string())
+        } else {
+            Ok(format_messages(&messages))
+        }
+    }
+
+    async fn exec_topic_list_subs(&self) -> Result<String> {
+        let topic_name = self.field_value("Topic").unwrap();
+        let conn = connection::parse_connection_string(&self.config.connection_string)?;
+        let subs = topic::list_subscriptions(&conn, &topic_name).await?;
+
+        if subs.is_empty() {
+            Ok(format!("No subscriptions found for topic '{topic_name}'"))
+        } else {
+            let mut out = format!("Subscriptions for topic '{topic_name}':\n");
+            for s in &subs {
+                out.push_str(&format!("  - {s}\n"));
+            }
+            Ok(out)
+        }
+    }
+
+    async fn exec_topic_info(&self) -> Result<String> {
+        let topic_name = self.field_value("Topic").unwrap();
+        let sub = self.field_value("Subscription");
+        let conn = connection::parse_connection_string(&self.config.connection_string)?;
+        let entity = if let Some(sub) = sub {
+            info::get_subscription_info(&conn, &topic_name, &sub).await?
+        } else {
+            info::get_topic_info(&conn, &topic_name).await?
+        };
+        Ok(info::format_entity_info(&entity))
+    }
+
+    fn exec_template_list(&self) -> Result<String> {
+        let templates = template::list_templates(&self.template_dir)?;
+        if templates.is_empty() {
+            Ok(format!(
+                "No templates found in {}",
+                self.template_dir.display()
+            ))
+        } else {
+            let mut out = String::from("Available templates:\n");
+            for t in &templates {
+                out.push_str(&format!("  - {t}\n"));
+            }
+            Ok(out)
+        }
+    }
+
+    fn exec_template_show(&self) -> Result<String> {
+        let name = self.field_value("Name").unwrap();
+        let content = template::load_template(&self.template_dir, &name)?;
+        let value: serde_json::Value = serde_json::from_str(&content)?;
+        Ok(serde_json::to_string_pretty(&value)?)
+    }
+
+    // ----- rendering -------------------------------------------------------
+
+    fn render(&mut self, frame: &mut Frame) {
+        let outer = Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([
+                Constraint::Length(3), // header
+                Constraint::Min(0),   // main
+                Constraint::Length(3), // footer
+            ])
+            .split(frame.area());
+
+        // Header
+        let header = Paragraph::new(" ASB-CLI Interactive Mode")
+            .style(
+                Style::default()
+                    .fg(Color::Cyan)
+                    .add_modifier(Modifier::BOLD),
+            )
+            .block(Block::default().borders(Borders::ALL));
+        frame.render_widget(header, outer[0]);
+
+        // Main content
+        match &self.screen {
+            Screen::MainMenu
+            | Screen::QueueMenu
+            | Screen::TopicMenu
+            | Screen::TemplateMenu => self.render_menu(frame, outer[1]),
+            Screen::InputForm(_) => self.render_form(frame, outer[1]),
+            Screen::Executing(_) => {
+                let loading = Paragraph::new(" Executing operation...")
+                    .style(Style::default().fg(Color::Yellow))
+                    .block(Block::default().borders(Borders::ALL).title("Executing"));
+                frame.render_widget(loading, outer[1]);
+            }
+            Screen::ResultView { text, is_error } => {
+                let (title, color) = if *is_error {
+                    ("Error", Color::Red)
+                } else {
+                    ("Result", Color::Green)
+                };
+                let text = text.clone();
+                self.render_result(frame, outer[1], &text, title, color);
+            }
+        }
+
+        // Footer
+        let hints = self.footer_hints();
+        let footer = Paragraph::new(Line::from(vec![Span::styled(
+            format!(" {hints}"),
+            Style::default().fg(Color::DarkGray),
+        )]))
+        .block(Block::default().borders(Borders::ALL));
+        frame.render_widget(footer, outer[2]);
+    }
+
+    fn render_menu(&mut self, frame: &mut Frame, area: Rect) {
+        let labels: Vec<&str> = self.menu_items();
+        let title = self.menu_title();
+
+        let items: Vec<ListItem> = labels.iter().map(|i| ListItem::new(*i)).collect();
+
+        let list = List::new(items)
+            .block(Block::default().borders(Borders::ALL).title(title))
+            .highlight_style(
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD),
+            )
+            .highlight_symbol("▶ ");
+
+        frame.render_stateful_widget(list, area, &mut self.menu_state);
+    }
+
+    fn render_form(&self, frame: &mut Frame, area: Rect) {
+        let title = match &self.screen {
+            Screen::InputForm(op) => op.title(),
+            _ => return,
+        };
+
+        let block = Block::default().borders(Borders::ALL).title(title);
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+
+        if self.form_fields.is_empty() {
+            return;
+        }
+
+        // Build constraints: one row per field + filler
+        let mut constraints: Vec<Constraint> = Vec::new();
+        // Top padding
+        constraints.push(Constraint::Length(1));
+        for _ in &self.form_fields {
+            constraints.push(Constraint::Length(1));
+        }
+        constraints.push(Constraint::Min(0));
+
+        let rows = Layout::default()
+            .direction(Direction::Vertical)
+            .horizontal_margin(2)
+            .constraints(constraints)
+            .split(inner);
+
+        for (i, field) in self.form_fields.iter().enumerate() {
+            let is_focused = i == self.form_focused;
+            let value_style = if is_focused {
+                Style::default()
+                    .fg(Color::Yellow)
+                    .add_modifier(Modifier::BOLD)
+            } else {
+                Style::default().fg(Color::White)
+            };
+
+            let req_mark = if field.required { "*" } else { " " };
+
+            let display_value = if field.is_bool {
+                if field.is_toggled() {
+                    "[x]".to_string()
+                } else {
+                    "[ ]".to_string()
+                }
+            } else if is_focused {
+                format!("{}█", field.value)
+            } else {
+                field.value.clone()
+            };
+
+            let line = Line::from(vec![
+                Span::styled(
+                    format!("{:>16}{} ", field.label, req_mark),
+                    Style::default().fg(Color::Gray),
+                ),
+                Span::styled(display_value, value_style),
+            ]);
+
+            // rows[0] is the top padding, fields start at rows[1]
+            frame.render_widget(Paragraph::new(line), rows[i + 1]);
+        }
+    }
+
+    fn render_result(&self, frame: &mut Frame, area: Rect, text: &str, title: &str, color: Color) {
+        let paragraph = Paragraph::new(text.to_string())
+            .style(Style::default().fg(color))
+            .block(Block::default().borders(Borders::ALL).title(title))
+            .wrap(Wrap { trim: false })
+            .scroll((self.result_scroll, 0));
+        frame.render_widget(paragraph, area);
+    }
+
+    fn footer_hints(&self) -> &str {
+        match &self.screen {
+            Screen::MainMenu => "↑↓ Navigate  Enter Select  q Quit",
+            Screen::QueueMenu | Screen::TopicMenu | Screen::TemplateMenu => {
+                "↑↓ Navigate  Enter Select  Esc Back"
+            }
+            Screen::InputForm(_) => {
+                "Tab/↓ Next  Shift+Tab/↑ Prev  Space Toggle  Enter Submit  Esc Back"
+            }
+            Screen::Executing(_) => "Please wait...",
+            Screen::ResultView { .. } => "↑↓ Scroll  Esc Back  q Quit",
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Helpers
+// ---------------------------------------------------------------------------
+
+fn build_form_fields(op: &Operation) -> Vec<FormField> {
+    match op {
+        Operation::QueueSend => vec![
+            FormField::text("Queue", true),
+            FormField::text("Session", false),
+            FormField::text("Body (JSON)", false),
+            FormField::text("Template", false),
+        ],
+        Operation::QueueReceive | Operation::QueuePeek => vec![
+            FormField::text("Queue", true),
+            FormField::text("Session", false),
+            FormField::toggle("Dead Letter"),
+            FormField::text("Count", false),
+        ],
+        Operation::QueueInfo => vec![FormField::text("Queue", true)],
+        Operation::TopicSend => vec![
+            FormField::text("Topic", true),
+            FormField::text("Body (JSON)", false),
+            FormField::text("Template", false),
+        ],
+        Operation::TopicReceive | Operation::TopicPeek => vec![
+            FormField::text("Topic", true),
+            FormField::text("Subscription", true),
+            FormField::toggle("Dead Letter"),
+            FormField::text("Count", false),
+        ],
+        Operation::TopicListSubscriptions => vec![FormField::text("Topic", true)],
+        Operation::TopicInfo => vec![
+            FormField::text("Topic", true),
+            FormField::text("Subscription", false),
+        ],
+        Operation::TemplateList => vec![],
+        Operation::TemplateShow => vec![FormField::text("Name", true)],
+    }
+}
+
+fn resolve_payload(
+    body: Option<String>,
+    template_name: Option<String>,
+    template_dir: &std::path::Path,
+) -> Result<String> {
+    match (body, template_name) {
+        (Some(b), None) => Ok(b),
+        (None, Some(t)) => template::load_template(template_dir, &t),
+        (None, None) => bail!("either Body or Template must be provided"),
+        (Some(_), Some(_)) => bail!("Body and Template are mutually exclusive"),
+    }
+}
+
+/// Pretty-print received/peeked messages for the TUI result view.
+fn format_messages(messages: &[String]) -> String {
+    let mut out = String::new();
+    for (i, msg) in messages.iter().enumerate() {
+        if i > 0 {
+            out.push_str("\n---\n\n");
+        }
+        // Try to pretty-print as JSON, fall back to raw
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(msg) {
+            if let Ok(pretty) = serde_json::to_string_pretty(&val) {
+                out.push_str(&pretty);
+                continue;
+            }
+        }
+        out.push_str(msg);
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Public entry-point
+// ---------------------------------------------------------------------------
+
+pub async fn run_interactive(config: AppConfig, template_dir: PathBuf) -> Result<()> {
+    // Setup terminal
+    enable_raw_mode()?;
+    let mut stdout = io::stdout();
+    execute!(stdout, EnterAlternateScreen)?;
+    let backend = CrosstermBackend::new(stdout);
+    let mut terminal = Terminal::new(backend)?;
+
+    // Ensure terminal is restored on panic
+    let original_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let _ = disable_raw_mode();
+        let _ = execute!(io::stdout(), LeaveAlternateScreen);
+        original_hook(info);
+    }));
+
+    let mut app = App::new(config, template_dir);
+
+    loop {
+        terminal.draw(|f| app.render(f))?;
+
+        if app.should_quit {
+            break;
+        }
+
+        // If an operation is pending, execute it
+        if matches!(app.screen, Screen::Executing(_)) {
+            let result = app.execute_current_operation().await;
+            app.result_scroll = 0;
+            match result {
+                Ok(output) => {
+                    app.screen = Screen::ResultView {
+                        text: output,
+                        is_error: false,
+                    }
+                }
+                Err(e) => {
+                    app.screen = Screen::ResultView {
+                        text: e.to_string(),
+                        is_error: true,
+                    }
+                }
+            }
+            continue;
+        }
+
+        // Poll for terminal events
+        if event::poll(std::time::Duration::from_millis(100))? {
+            if let Event::Key(key) = event::read()? {
+                if key.kind == KeyEventKind::Press {
+                    app.handle_key(key.code);
+                }
+            }
+        }
+    }
+
+    // Restore terminal
+    disable_raw_mode()?;
+    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
+
+    Ok(())
+}
