@@ -1201,7 +1201,9 @@ impl App {
                 } else {
                     "[ ]"
                 };
-                let preview = message_preview(&messages[i], list_area.width.saturating_sub(12) as usize);
+                // Account for "[x] #NNN " prefix width when computing preview width
+                let prefix_width = 12;
+                let preview = message_preview(&messages[i], list_area.width.saturating_sub(prefix_width) as usize);
                 let style = if i == cursor {
                     Style::default()
                         .fg(Color::Yellow)
