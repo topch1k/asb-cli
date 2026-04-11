@@ -23,6 +23,9 @@ async fn main() -> Result<()> {
     let template_dir = resolve_template_dir(&app_config, cli.config.as_deref());
 
     if cli.interactive {
+        if cli.command.is_some() {
+            bail!("--interactive cannot be combined with a subcommand");
+        }
         return interactive::run_interactive(app_config, template_dir).await;
     }
 
@@ -37,7 +40,7 @@ async fn main() -> Result<()> {
             handle_topic(action, &app_config, &template_dir, format, full).await?
         }
         Some(Commands::Template { action }) => handle_template(action, &template_dir, format)?,
-        None => bail!("no command provided; use --interactive for interactive mode or provide a command"),
+        None => bail!("no command provided; use --interactive for interactive mode or provide a subcommand"),
     }
 
     Ok(())

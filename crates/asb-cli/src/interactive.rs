@@ -410,17 +410,12 @@ impl App {
         let (mut connection, mut session_amqp) = connection::connect(&conn).await?;
 
         let message = build_message(&payload, session.as_deref())?;
-        queue::send_to_queue(&mut session_amqp, &queue_name, message).await?;
+        let result = queue::send_to_queue(&mut session_amqp, &queue_name, message).await;
 
-        session_amqp
-            .end()
-            .await
-            .map_err(|e| asb_core::error::AsbError::Connection(e.to_string()))?;
-        connection
-            .close()
-            .await
-            .map_err(|e| asb_core::error::AsbError::Connection(e.to_string()))?;
+        let _ = session_amqp.end().await;
+        let _ = connection.close().await;
 
+        result?;
         Ok(format!("Message sent to queue '{queue_name}'"))
     }
 
@@ -434,7 +429,7 @@ impl App {
         let (mut connection, mut session_amqp) = connection::connect(&conn).await?;
 
         let mut messages = Vec::new();
-        queue::receive_from_queue(
+        let result = queue::receive_from_queue(
             &mut session_amqp,
             &queue_name,
             session.as_deref(),
@@ -442,17 +437,12 @@ impl App {
             count,
             |msg| messages.push(msg),
         )
-        .await?;
+        .await;
 
-        session_amqp
-            .end()
-            .await
-            .map_err(|e| asb_core::error::AsbError::Connection(e.to_string()))?;
-        connection
-            .close()
-            .await
-            .map_err(|e| asb_core::error::AsbError::Connection(e.to_string()))?;
+        let _ = session_amqp.end().await;
+        let _ = connection.close().await;
 
+        result?;
         if messages.is_empty() {
             Ok("No messages received".to_string())
         } else {
@@ -470,7 +460,7 @@ impl App {
         let (mut connection, mut session_amqp) = connection::connect(&conn).await?;
 
         let mut messages = Vec::new();
-        queue::peek_queue(
+        let result = queue::peek_queue(
             &mut session_amqp,
             &queue_name,
             session.as_deref(),
@@ -478,17 +468,12 @@ impl App {
             count,
             |msg| messages.push(msg),
         )
-        .await?;
+        .await;
 
-        session_amqp
-            .end()
-            .await
-            .map_err(|e| asb_core::error::AsbError::Connection(e.to_string()))?;
-        connection
-            .close()
-            .await
-            .map_err(|e| asb_core::error::AsbError::Connection(e.to_string()))?;
+        let _ = session_amqp.end().await;
+        let _ = connection.close().await;
 
+        result?;
         if messages.is_empty() {
             Ok("No messages found".to_string())
         } else {
@@ -513,17 +498,12 @@ impl App {
         let (mut connection, mut session_amqp) = connection::connect(&conn).await?;
 
         let message = build_message(&payload, None)?;
-        topic::send_to_topic(&mut session_amqp, &topic_name, message).await?;
+        let result = topic::send_to_topic(&mut session_amqp, &topic_name, message).await;
 
-        session_amqp
-            .end()
-            .await
-            .map_err(|e| asb_core::error::AsbError::Connection(e.to_string()))?;
-        connection
-            .close()
-            .await
-            .map_err(|e| asb_core::error::AsbError::Connection(e.to_string()))?;
+        let _ = session_amqp.end().await;
+        let _ = connection.close().await;
 
+        result?;
         Ok(format!("Message sent to topic '{topic_name}'"))
     }
 
@@ -537,7 +517,7 @@ impl App {
         let (mut connection, mut session_amqp) = connection::connect(&conn).await?;
 
         let mut messages = Vec::new();
-        topic::receive_from_subscription(
+        let result = topic::receive_from_subscription(
             &mut session_amqp,
             &topic_name,
             &sub,
@@ -545,17 +525,12 @@ impl App {
             count,
             |msg| messages.push(msg),
         )
-        .await?;
+        .await;
 
-        session_amqp
-            .end()
-            .await
-            .map_err(|e| asb_core::error::AsbError::Connection(e.to_string()))?;
-        connection
-            .close()
-            .await
-            .map_err(|e| asb_core::error::AsbError::Connection(e.to_string()))?;
+        let _ = session_amqp.end().await;
+        let _ = connection.close().await;
 
+        result?;
         if messages.is_empty() {
             Ok("No messages received".to_string())
         } else {
@@ -573,7 +548,7 @@ impl App {
         let (mut connection, mut session_amqp) = connection::connect(&conn).await?;
 
         let mut messages = Vec::new();
-        topic::peek_subscription(
+        let result = topic::peek_subscription(
             &mut session_amqp,
             &topic_name,
             &sub,
@@ -581,17 +556,12 @@ impl App {
             count,
             |msg| messages.push(msg),
         )
-        .await?;
+        .await;
 
-        session_amqp
-            .end()
-            .await
-            .map_err(|e| asb_core::error::AsbError::Connection(e.to_string()))?;
-        connection
-            .close()
-            .await
-            .map_err(|e| asb_core::error::AsbError::Connection(e.to_string()))?;
+        let _ = session_amqp.end().await;
+        let _ = connection.close().await;
 
+        result?;
         if messages.is_empty() {
             Ok("No messages found".to_string())
         } else {
