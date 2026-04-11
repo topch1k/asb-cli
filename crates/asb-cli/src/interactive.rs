@@ -116,6 +116,12 @@ struct FormField {
     value: String,
     required: bool,
     is_bool: bool,
+    /// When non-empty, the field is a selector: the user picks from these
+    /// options instead of typing free-form text.  `value` holds the currently
+    /// selected option (or "" for "(none)").
+    options: Vec<String>,
+    /// Index into `options` (0 = "(none)" sentinel, 1.. = real options).
+    selected_option: usize,
 }
 
 impl FormField {
@@ -125,6 +131,8 @@ impl FormField {
             value: String::new(),
             required,
             is_bool: false,
+            options: Vec::new(),
+            selected_option: 0,
         }
     }
 
@@ -134,7 +142,27 @@ impl FormField {
             value: "false".to_string(),
             required: false,
             is_bool: true,
+            options: Vec::new(),
+            selected_option: 0,
         }
+    }
+
+    /// A selector field that lets the user pick from a pre-loaded list.
+    /// The first logical choice is "(none)" (index 0), followed by the
+    /// supplied options.
+    fn selector(label: &str, options: Vec<String>) -> Self {
+        Self {
+            label: label.to_string(),
+            value: String::new(),
+            required: false,
+            is_bool: false,
+            options,
+            selected_option: 0,
+        }
+    }
+
+    fn is_selector(&self) -> bool {
+        !self.options.is_empty()
     }
 
     fn is_toggled(&self) -> bool {
@@ -143,6 +171,49 @@ impl FormField {
 
     fn toggle_value(&mut self) {
         self.value = if self.is_toggled() { "false" } else { "true" }.to_string();
+    }
+
+    /// Cycle to the next option in a selector field.
+    fn select_next(&mut self) {
+        if self.options.is_empty() {
+            return;
+        }
+        // total choices = options.len() + 1  (the +1 is for "(none)")
+        let total = self.options.len() + 1;
+        self.selected_option = (self.selected_option + 1) % total;
+        self.sync_selector_value();
+    }
+
+    /// Cycle to the previous option in a selector field.
+    fn select_prev(&mut self) {
+        if self.options.is_empty() {
+            return;
+        }
+        let total = self.options.len() + 1;
+        self.selected_option = if self.selected_option == 0 {
+            total - 1
+        } else {
+            self.selected_option - 1
+        };
+        self.sync_selector_value();
+    }
+
+    fn sync_selector_value(&mut self) {
+        self.value = if self.selected_option == 0 {
+            String::new()
+        } else {
+            self.options[self.selected_option - 1].clone()
+        };
+    }
+
+    fn selector_display(&self) -> String {
+        let total = self.options.len() + 1;
+        let label = if self.selected_option == 0 {
+            "(none)".to_string()
+        } else {
+            self.options[self.selected_option - 1].clone()
+        };
+        format!("◀ {} ▶  [{}/{}]", label, self.selected_option + 1, total)
     }
 }
 
@@ -219,7 +290,7 @@ impl App {
     }
 
     fn navigate_to_form(&mut self, op: Operation) {
-        self.form_fields = build_form_fields(&op);
+        self.form_fields = build_form_fields(&op, &self.template_dir);
         self.form_focused = 0;
         if self.form_fields.is_empty() {
             self.screen = Screen::Executing(op);
@@ -330,10 +401,26 @@ impl App {
             KeyCode::BackTab | KeyCode::Up => {
                 self.form_focused = self.form_focused.saturating_sub(1);
             }
+            KeyCode::Left => {
+                if let Some(field) = self.form_fields.get_mut(self.form_focused) {
+                    if field.is_selector() {
+                        field.select_prev();
+                    }
+                }
+            }
+            KeyCode::Right => {
+                if let Some(field) = self.form_fields.get_mut(self.form_focused) {
+                    if field.is_selector() {
+                        field.select_next();
+                    }
+                }
+            }
             KeyCode::Enter => self.submit_form(),
             KeyCode::Char(' ') => {
                 if let Some(field) = self.form_fields.get_mut(self.form_focused) {
-                    if field.is_bool {
+                    if field.is_selector() {
+                        field.select_next();
+                    } else if field.is_bool {
                         field.toggle_value();
                     } else {
                         field.value.push(' ');
@@ -342,14 +429,14 @@ impl App {
             }
             KeyCode::Char(c) => {
                 if let Some(field) = self.form_fields.get_mut(self.form_focused) {
-                    if !field.is_bool {
+                    if !field.is_bool && !field.is_selector() {
                         field.value.push(c);
                     }
                 }
             }
             KeyCode::Backspace => {
                 if let Some(field) = self.form_fields.get_mut(self.form_focused) {
-                    if !field.is_bool {
+                    if !field.is_bool && !field.is_selector() {
                         field.value.pop();
                     }
                 }
@@ -760,7 +847,9 @@ impl App {
 
             let req_mark = if field.required { "*" } else { " " };
 
-            let display_value = if field.is_bool {
+            let display_value = if field.is_selector() {
+                field.selector_display()
+            } else if field.is_bool {
                 if field.is_toggled() {
                     "[x]".to_string()
                 } else {
@@ -801,7 +890,7 @@ impl App {
                 "↑↓ Navigate  Enter Select  Esc Back"
             }
             Screen::InputForm(_) => {
-                "Tab/↓ Next  Shift+Tab/↑ Prev  Space Toggle  Enter Submit  Esc Back"
+                "Tab/↓ Next  Shift+Tab/↑ Prev  ←→ Select  Space Toggle  Enter Submit  Esc Back"
             }
             Screen::Executing(_) => "Please wait...",
             Screen::ResultView { .. } => "↑↓ Scroll  Esc Back  q Quit",
@@ -813,13 +902,21 @@ impl App {
 // Helpers
 // ---------------------------------------------------------------------------
 
-fn build_form_fields(op: &Operation) -> Vec<FormField> {
+fn build_form_fields(op: &Operation, template_dir: &std::path::Path) -> Vec<FormField> {
+    // Pre-load available templates for send operations
+    let templates = match op {
+        Operation::QueueSend | Operation::TopicSend => {
+            template::list_templates(template_dir).unwrap_or_default()
+        }
+        _ => Vec::new(),
+    };
+
     match op {
         Operation::QueueSend => vec![
             FormField::text("Queue", true),
             FormField::text("Session", false),
             FormField::text("Body (JSON)", false),
-            FormField::text("Template", false),
+            FormField::selector("Template", templates),
         ],
         Operation::QueueReceive | Operation::QueuePeek => vec![
             FormField::text("Queue", true),
@@ -831,7 +928,7 @@ fn build_form_fields(op: &Operation) -> Vec<FormField> {
         Operation::TopicSend => vec![
             FormField::text("Topic", true),
             FormField::text("Body (JSON)", false),
-            FormField::text("Template", false),
+            FormField::selector("Template", templates),
         ],
         Operation::TopicReceive | Operation::TopicPeek => vec![
             FormField::text("Topic", true),
