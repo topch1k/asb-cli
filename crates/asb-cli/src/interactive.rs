@@ -907,47 +907,59 @@ pub async fn run_interactive(config: AppConfig, template_dir: PathBuf) -> Result
 
     let mut app = App::new(config, template_dir);
 
-    loop {
-        terminal.draw(|f| app.render(f))?;
+    let res: Result<()> = async {
+        loop {
+            terminal.draw(|f| app.render(f))?;
 
-        if app.should_quit {
-            break;
-        }
+            if app.should_quit {
+                break;
+            }
 
-        // If an operation is pending, execute it
-        if matches!(app.screen, Screen::Executing(_)) {
-            let result = app.execute_current_operation().await;
-            app.result_scroll = 0;
-            match result {
-                Ok(output) => {
-                    app.screen = Screen::ResultView {
-                        text: output,
-                        is_error: false,
+            // If an operation is pending, execute it
+            if matches!(app.screen, Screen::Executing(_)) {
+                let result = app.execute_current_operation().await;
+                app.result_scroll = 0;
+                match result {
+                    Ok(output) => {
+                        app.screen = Screen::ResultView {
+                            text: output,
+                            is_error: false,
+                        }
+                    }
+                    Err(e) => {
+                        app.screen = Screen::ResultView {
+                            text: e.to_string(),
+                            is_error: true,
+                        }
                     }
                 }
-                Err(e) => {
-                    app.screen = Screen::ResultView {
-                        text: e.to_string(),
-                        is_error: true,
+                continue;
+            }
+
+            // Poll for terminal events
+            if event::poll(std::time::Duration::from_millis(100))? {
+                if let Event::Key(key) = event::read()? {
+                    if key.kind == KeyEventKind::Press {
+                        app.handle_key(key.code);
                     }
                 }
             }
-            continue;
         }
 
-        // Poll for terminal events
-        if event::poll(std::time::Duration::from_millis(100))? {
-            if let Event::Key(key) = event::read()? {
-                if key.kind == KeyEventKind::Press {
-                    app.handle_key(key.code);
-                }
-            }
-        }
+        Ok(())
     }
+    .await;
 
-    // Restore terminal
-    disable_raw_mode()?;
-    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
+    let cleanup_res: Result<()> = (|| {
+        disable_raw_mode()?;
+        execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
+        terminal.show_cursor()?;
+        Ok(())
+    })();
 
-    Ok(())
+    match (res, cleanup_res) {
+        (Err(e), _) => Err(e),
+        (Ok(()), Err(e)) => Err(e),
+        (Ok(()), Ok(())) => Ok(()),
+    }
 }
