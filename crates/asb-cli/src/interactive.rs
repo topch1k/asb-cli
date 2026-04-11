@@ -122,6 +122,8 @@ struct FormField {
     options: Vec<String>,
     /// Index into `options` (0 = "(none)" sentinel, 1.. = real options).
     selected_option: usize,
+    /// Byte-offset cursor position within `value` for text fields.
+    cursor_pos: usize,
 }
 
 impl FormField {
@@ -133,6 +135,7 @@ impl FormField {
             is_bool: false,
             options: Vec::new(),
             selected_option: 0,
+            cursor_pos: 0,
         }
     }
 
@@ -144,6 +147,7 @@ impl FormField {
             is_bool: true,
             options: Vec::new(),
             selected_option: 0,
+            cursor_pos: 0,
         }
     }
 
@@ -158,6 +162,7 @@ impl FormField {
             is_bool: false,
             options,
             selected_option: 0,
+            cursor_pos: 0,
         }
     }
 
@@ -406,6 +411,14 @@ impl App {
                 if let Some(field) = self.form_fields.get_mut(self.form_focused) {
                     if field.is_selector() {
                         field.select_prev();
+                    } else if !field.is_bool && field.cursor_pos > 0 {
+                        // Move cursor one character to the left
+                        let prev = field.value[..field.cursor_pos]
+                            .char_indices()
+                            .next_back()
+                            .map(|(i, _)| i)
+                            .unwrap_or(0);
+                        field.cursor_pos = prev;
                     }
                 }
             }
@@ -413,6 +426,28 @@ impl App {
                 if let Some(field) = self.form_fields.get_mut(self.form_focused) {
                     if field.is_selector() {
                         field.select_next();
+                    } else if !field.is_bool && field.cursor_pos < field.value.len() {
+                        // Move cursor one character to the right
+                        let next = field.value[field.cursor_pos..]
+                            .chars()
+                            .next()
+                            .map(|c| field.cursor_pos + c.len_utf8())
+                            .unwrap_or(field.value.len());
+                        field.cursor_pos = next;
+                    }
+                }
+            }
+            KeyCode::Home => {
+                if let Some(field) = self.form_fields.get_mut(self.form_focused) {
+                    if !field.is_bool && !field.is_selector() {
+                        field.cursor_pos = 0;
+                    }
+                }
+            }
+            KeyCode::End => {
+                if let Some(field) = self.form_fields.get_mut(self.form_focused) {
+                    if !field.is_bool && !field.is_selector() {
+                        field.cursor_pos = field.value.len();
                     }
                 }
             }
@@ -424,21 +459,45 @@ impl App {
                     } else if field.is_bool {
                         field.toggle_value();
                     } else {
-                        field.value.push(' ');
+                        field.value.insert(field.cursor_pos, ' ');
+                        field.cursor_pos += 1;
                     }
                 }
             }
             KeyCode::Char(c) => {
                 if let Some(field) = self.form_fields.get_mut(self.form_focused) {
                     if !field.is_bool && !field.is_selector() {
-                        field.value.push(c);
+                        field.value.insert(field.cursor_pos, c);
+                        field.cursor_pos += c.len_utf8();
                     }
                 }
             }
             KeyCode::Backspace => {
                 if let Some(field) = self.form_fields.get_mut(self.form_focused) {
-                    if !field.is_bool && !field.is_selector() {
-                        field.value.pop();
+                    if !field.is_bool && !field.is_selector() && field.cursor_pos > 0 {
+                        // Find the byte index of the character just before cursor
+                        let prev = field.value[..field.cursor_pos]
+                            .char_indices()
+                            .next_back()
+                            .map(|(i, _)| i)
+                            .unwrap_or(0);
+                        field.value.drain(prev..field.cursor_pos);
+                        field.cursor_pos = prev;
+                    }
+                }
+            }
+            KeyCode::Delete => {
+                if let Some(field) = self.form_fields.get_mut(self.form_focused) {
+                    if !field.is_bool
+                        && !field.is_selector()
+                        && field.cursor_pos < field.value.len()
+                    {
+                        let next = field.value[field.cursor_pos..]
+                            .chars()
+                            .next()
+                            .map(|c| field.cursor_pos + c.len_utf8())
+                            .unwrap_or(field.value.len());
+                        field.value.drain(field.cursor_pos..next);
                     }
                 }
             }
@@ -857,7 +916,17 @@ impl App {
                     "[ ]".to_string()
                 }
             } else if is_focused {
-                format!("{}█", field.value)
+                // Show cursor block at the current cursor_pos
+                let before = &field.value[..field.cursor_pos];
+                let after = &field.value[field.cursor_pos..];
+                if after.is_empty() {
+                    format!("{before}█")
+                } else {
+                    // Replace the character under the cursor with the block
+                    let cursor_char_len = after.chars().next().map(|c| c.len_utf8()).unwrap_or(0);
+                    let rest = &after[cursor_char_len..];
+                    format!("{before}█{rest}")
+                }
             } else {
                 field.value.clone()
             };
@@ -891,7 +960,7 @@ impl App {
                 "↑↓ Navigate  Enter Select  Esc Back"
             }
             Screen::InputForm(_) => {
-                "Tab/↓ Next  Shift+Tab/↑ Prev  ←→ Select  Space Toggle  Enter Submit  Esc Back"
+                "Tab/↓ Next  Shift+Tab/↑ Prev  ←→ Cursor/Select  Home/End  Space Toggle  Enter Submit  Esc Back"
             }
             Screen::Executing(_) => "Please wait...",
             Screen::ResultView { .. } => "↑↓ Scroll  Esc Back  q Quit",
