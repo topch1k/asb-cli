@@ -1,5 +1,6 @@
 use std::io;
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::{bail, Result};
 use crossterm::{
@@ -20,6 +21,23 @@ use asb_core::{connection, info, message::build_message, queue, topic};
 
 use crate::config::AppConfig;
 use crate::template;
+
+// ---------------------------------------------------------------------------
+// Connection helper
+// ---------------------------------------------------------------------------
+
+/// Run an async block with an AMQP connection/session, always cleaning up
+/// both the session and connection regardless of whether the block succeeds.
+macro_rules! with_connection {
+    ($conn_str:expr, |$session:ident| $body:expr) => {{
+        let conn_config = connection::parse_connection_string($conn_str)?;
+        let (mut _connection, mut $session) = connection::connect(&conn_config).await?;
+        let result = $body;
+        let _ = $session.end().await;
+        let _ = _connection.close().await;
+        result
+    }};
+}
 
 // ---------------------------------------------------------------------------
 // Types
@@ -406,16 +424,11 @@ impl App {
         let tpl = self.field_value("Template");
         let payload = resolve_payload(body, tpl, &self.template_dir)?;
 
-        let conn = connection::parse_connection_string(&self.config.connection_string)?;
-        let (mut connection, mut session_amqp) = connection::connect(&conn).await?;
-
-        let message = build_message(&payload, session.as_deref())?;
-        let result = queue::send_to_queue(&mut session_amqp, &queue_name, message).await;
-
-        let _ = session_amqp.end().await;
-        let _ = connection.close().await;
-
-        result?;
+        with_connection!(&self.config.connection_string, |session_amqp| {
+            let message = build_message(&payload, session.as_deref())?;
+            let r = queue::send_to_queue(&mut session_amqp, &queue_name, message).await;
+            r
+        })?;
         Ok(format!("Message sent to queue '{queue_name}'"))
     }
 
@@ -425,24 +438,19 @@ impl App {
         let deadletter = self.bool_field("Dead Letter");
         let count = self.field_value("Count").and_then(|s| s.parse::<u32>().ok());
 
-        let conn = connection::parse_connection_string(&self.config.connection_string)?;
-        let (mut connection, mut session_amqp) = connection::connect(&conn).await?;
-
         let mut messages = Vec::new();
-        let result = queue::receive_from_queue(
-            &mut session_amqp,
-            &queue_name,
-            session.as_deref(),
-            deadletter,
-            count,
-            |msg| messages.push(msg),
-        )
-        .await;
+        with_connection!(&self.config.connection_string, |session_amqp| {
+            queue::receive_from_queue(
+                &mut session_amqp,
+                &queue_name,
+                session.as_deref(),
+                deadletter,
+                count,
+                |msg| messages.push(msg),
+            )
+            .await
+        })?;
 
-        let _ = session_amqp.end().await;
-        let _ = connection.close().await;
-
-        result?;
         if messages.is_empty() {
             Ok("No messages received".to_string())
         } else {
@@ -456,24 +464,19 @@ impl App {
         let deadletter = self.bool_field("Dead Letter");
         let count = self.field_value("Count").and_then(|s| s.parse::<u32>().ok());
 
-        let conn = connection::parse_connection_string(&self.config.connection_string)?;
-        let (mut connection, mut session_amqp) = connection::connect(&conn).await?;
-
         let mut messages = Vec::new();
-        let result = queue::peek_queue(
-            &mut session_amqp,
-            &queue_name,
-            session.as_deref(),
-            deadletter,
-            count,
-            |msg| messages.push(msg),
-        )
-        .await;
+        with_connection!(&self.config.connection_string, |session_amqp| {
+            queue::peek_queue(
+                &mut session_amqp,
+                &queue_name,
+                session.as_deref(),
+                deadletter,
+                count,
+                |msg| messages.push(msg),
+            )
+            .await
+        })?;
 
-        let _ = session_amqp.end().await;
-        let _ = connection.close().await;
-
-        result?;
         if messages.is_empty() {
             Ok("No messages found".to_string())
         } else {
@@ -494,16 +497,11 @@ impl App {
         let tpl = self.field_value("Template");
         let payload = resolve_payload(body, tpl, &self.template_dir)?;
 
-        let conn = connection::parse_connection_string(&self.config.connection_string)?;
-        let (mut connection, mut session_amqp) = connection::connect(&conn).await?;
-
-        let message = build_message(&payload, None)?;
-        let result = topic::send_to_topic(&mut session_amqp, &topic_name, message).await;
-
-        let _ = session_amqp.end().await;
-        let _ = connection.close().await;
-
-        result?;
+        with_connection!(&self.config.connection_string, |session_amqp| {
+            let message = build_message(&payload, None)?;
+            let r = topic::send_to_topic(&mut session_amqp, &topic_name, message).await;
+            r
+        })?;
         Ok(format!("Message sent to topic '{topic_name}'"))
     }
 
@@ -513,24 +511,19 @@ impl App {
         let deadletter = self.bool_field("Dead Letter");
         let count = self.field_value("Count").and_then(|s| s.parse::<u32>().ok());
 
-        let conn = connection::parse_connection_string(&self.config.connection_string)?;
-        let (mut connection, mut session_amqp) = connection::connect(&conn).await?;
-
         let mut messages = Vec::new();
-        let result = topic::receive_from_subscription(
-            &mut session_amqp,
-            &topic_name,
-            &sub,
-            deadletter,
-            count,
-            |msg| messages.push(msg),
-        )
-        .await;
+        with_connection!(&self.config.connection_string, |session_amqp| {
+            topic::receive_from_subscription(
+                &mut session_amqp,
+                &topic_name,
+                &sub,
+                deadletter,
+                count,
+                |msg| messages.push(msg),
+            )
+            .await
+        })?;
 
-        let _ = session_amqp.end().await;
-        let _ = connection.close().await;
-
-        result?;
         if messages.is_empty() {
             Ok("No messages received".to_string())
         } else {
@@ -544,24 +537,19 @@ impl App {
         let deadletter = self.bool_field("Dead Letter");
         let count = self.field_value("Count").and_then(|s| s.parse::<u32>().ok());
 
-        let conn = connection::parse_connection_string(&self.config.connection_string)?;
-        let (mut connection, mut session_amqp) = connection::connect(&conn).await?;
-
         let mut messages = Vec::new();
-        let result = topic::peek_subscription(
-            &mut session_amqp,
-            &topic_name,
-            &sub,
-            deadletter,
-            count,
-            |msg| messages.push(msg),
-        )
-        .await;
+        with_connection!(&self.config.connection_string, |session_amqp| {
+            topic::peek_subscription(
+                &mut session_amqp,
+                &topic_name,
+                &sub,
+                deadletter,
+                count,
+                |msg| messages.push(msg),
+            )
+            .await
+        })?;
 
-        let _ = session_amqp.end().await;
-        let _ = connection.close().await;
-
-        result?;
         if messages.is_empty() {
             Ok("No messages found".to_string())
         } else {
@@ -868,11 +856,12 @@ pub async fn run_interactive(config: AppConfig, template_dir: PathBuf) -> Result
     let mut terminal = Terminal::new(backend)?;
 
     // Ensure terminal is restored on panic
-    let original_hook = std::panic::take_hook();
+    let original_hook = Arc::new(std::panic::take_hook());
+    let hook_clone = Arc::clone(&original_hook);
     std::panic::set_hook(Box::new(move |info| {
         let _ = disable_raw_mode();
         let _ = execute!(io::stdout(), LeaveAlternateScreen);
-        original_hook(info);
+        hook_clone(info);
     }));
 
     let mut app = App::new(config, template_dir);
@@ -919,6 +908,12 @@ pub async fn run_interactive(config: AppConfig, template_dir: PathBuf) -> Result
         Ok(())
     }
     .await;
+
+    // Restore original panic hook before cleanup
+    let _ = std::panic::take_hook(); // Drop the custom hook (releases its Arc clone)
+    if let Ok(hook) = Arc::try_unwrap(original_hook) {
+        std::panic::set_hook(hook);
+    }
 
     let cleanup_res: Result<()> = (|| {
         disable_raw_mode()?;
