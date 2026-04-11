@@ -691,8 +691,7 @@ impl App {
                 } else {
                     ("Result", Color::Green)
                 };
-                let text = text.clone();
-                self.render_result(frame, outer[1], &text, title, color);
+                self.render_result(frame, outer[1], text, title, color);
             }
         }
 
