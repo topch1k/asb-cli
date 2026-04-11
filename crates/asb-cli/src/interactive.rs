@@ -46,6 +46,7 @@ macro_rules! with_connection {
 // ---------------------------------------------------------------------------
 
 const REQUIRED_MARKER: &str = " (required)";
+const INVALID_JSON_MARKER: &str = " (invalid JSON)";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -116,6 +117,8 @@ struct FormField {
     value: String,
     required: bool,
     is_bool: bool,
+    /// When true, the field value must be valid JSON (validated on submit).
+    is_json: bool,
     /// When non-empty, the field is a selector: the user picks from these
     /// options instead of typing free-form text.  `value` holds the currently
     /// selected option (or "" for "(none)").
@@ -134,6 +137,21 @@ impl FormField {
             value: String::new(),
             required,
             is_bool: false,
+            is_json: false,
+            options: Vec::new(),
+            selected_option: 0,
+            cursor_pos: 0,
+        }
+    }
+
+    /// A text field whose non-empty value must be valid JSON.
+    fn json(label: &str) -> Self {
+        Self {
+            label: label.to_string(),
+            value: String::new(),
+            required: false,
+            is_bool: false,
+            is_json: true,
             options: Vec::new(),
             selected_option: 0,
             cursor_pos: 0,
@@ -146,6 +164,7 @@ impl FormField {
             value: "false".to_string(),
             required: false,
             is_bool: true,
+            is_json: false,
             options: Vec::new(),
             selected_option: 0,
             cursor_pos: 0,
@@ -161,6 +180,7 @@ impl FormField {
             value: String::new(),
             required: false,
             is_bool: false,
+            is_json: false,
             options,
             selected_option: 0,
             cursor_pos: 0,
@@ -511,23 +531,39 @@ impl App {
         for field in &mut self.form_fields {
             if let Some(label) = field.label.strip_suffix(REQUIRED_MARKER) {
                 field.label = label.into();
+            } else if let Some(label) = field.label.strip_suffix(INVALID_JSON_MARKER) {
+                field.label = label.into();
             }
         }
 
         // Validate required fields and mark missing ones
-        let mut first_missing = None;
+        let mut first_invalid = None;
         for (index, field) in self.form_fields.iter_mut().enumerate() {
             if field.required && field.value.trim().is_empty() {
                 if !field.label.ends_with(REQUIRED_MARKER) {
                     field.label.push_str(REQUIRED_MARKER);
                 }
-                if first_missing.is_none() {
-                    first_missing = Some(index);
+                if first_invalid.is_none() {
+                    first_invalid = Some(index);
                 }
             }
         }
 
-        if let Some(index) = first_missing {
+        // Validate JSON fields (non-empty values must be valid JSON)
+        for (index, field) in self.form_fields.iter_mut().enumerate() {
+            if field.is_json && !field.value.trim().is_empty() {
+                if serde_json::from_str::<serde_json::Value>(field.value.trim()).is_err() {
+                    if !field.label.ends_with(INVALID_JSON_MARKER) {
+                        field.label.push_str(INVALID_JSON_MARKER);
+                    }
+                    if first_invalid.is_none() {
+                        first_invalid = Some(index);
+                    }
+                }
+            }
+        }
+
+        if let Some(index) = first_invalid {
             self.form_focused = index;
             return;
         }
@@ -891,7 +927,8 @@ impl App {
 
         for (i, field) in self.form_fields.iter().enumerate() {
             let is_focused = i == self.form_focused;
-            let has_validation_error = field.label.ends_with(REQUIRED_MARKER);
+            let has_validation_error =
+                field.label.ends_with(REQUIRED_MARKER) || field.label.ends_with(INVALID_JSON_MARKER);
             let value_style = if is_focused {
                 Style::default()
                     .fg(Color::Yellow)
@@ -989,7 +1026,7 @@ fn build_form_fields(op: &Operation, template_dir: &std::path::Path) -> Vec<Form
         Operation::QueueSend => vec![
             FormField::text("Queue", true),
             FormField::text("Session", false),
-            FormField::text("Body (JSON)", false),
+            FormField::json("Body (JSON)"),
             FormField::selector("Template", templates),
         ],
         Operation::QueueReceive | Operation::QueuePeek => vec![
@@ -1001,7 +1038,7 @@ fn build_form_fields(op: &Operation, template_dir: &std::path::Path) -> Vec<Form
         Operation::QueueInfo => vec![FormField::text("Queue", true)],
         Operation::TopicSend => vec![
             FormField::text("Topic", true),
-            FormField::text("Body (JSON)", false),
+            FormField::json("Body (JSON)"),
             FormField::selector("Template", templates),
         ],
         Operation::TopicReceive | Operation::TopicPeek => vec![
