@@ -123,6 +123,7 @@ struct FormField {
     /// Index into `options` (0 = "(none)" sentinel, 1.. = real options).
     selected_option: usize,
     /// Byte-offset cursor position within `value` for text fields.
+    /// Unused for boolean and selector fields.
     cursor_pos: usize,
 }
 
