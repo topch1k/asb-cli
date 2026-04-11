@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::io;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -99,6 +100,11 @@ impl Operation {
     }
 }
 
+enum OperationOutput {
+    Text(String),
+    Messages(Vec<String>),
+}
+
 enum Screen {
     MainMenu,
     QueueMenu,
@@ -109,6 +115,12 @@ enum Screen {
     ResultView {
         text: String,
         is_error: bool,
+    },
+    MessageListView {
+        messages: Vec<String>,
+        selected: HashSet<usize>,
+        cursor: usize,
+        scroll_offset: usize,
     },
 }
 
@@ -257,6 +269,8 @@ struct App {
     config: AppConfig,
     template_dir: PathBuf,
     should_quit: bool,
+    /// Transient clipboard status message shown in the footer.
+    clipboard_status: Option<String>,
 }
 
 impl App {
@@ -272,6 +286,7 @@ impl App {
             config,
             template_dir,
             should_quit: false,
+            clipboard_status: None,
         }
     }
 
@@ -314,6 +329,7 @@ impl App {
     fn navigate_to_menu(&mut self, screen: Screen) {
         self.screen = screen;
         self.menu_state.select(Some(0));
+        self.clipboard_status = None;
     }
 
     fn navigate_to_form(&mut self, op: Operation) {
@@ -336,6 +352,7 @@ impl App {
             | Screen::TemplateMenu => self.handle_menu_key(code),
             Screen::InputForm(_) => self.handle_form_key(code),
             Screen::ResultView { .. } => self.handle_result_key(code),
+            Screen::MessageListView { .. } => self.handle_message_list_key(code),
             Screen::Executing(_) => {}
         }
     }
@@ -589,6 +606,127 @@ impl App {
         }
     }
 
+    fn handle_message_list_key(&mut self, code: KeyCode) {
+        // Clear transient clipboard status on any key except 'c'
+        if !matches!(code, KeyCode::Char('c')) {
+            self.clipboard_status = None;
+        }
+
+        let msg_count = match &self.screen {
+            Screen::MessageListView { messages, .. } => messages.len(),
+            _ => return,
+        };
+        if msg_count == 0 {
+            if matches!(code, KeyCode::Esc | KeyCode::Char('q')) {
+                self.navigate_to_menu(Screen::MainMenu);
+            }
+            return;
+        }
+
+        match code {
+            KeyCode::Esc | KeyCode::Char('q') => {
+                self.navigate_to_menu(Screen::MainMenu);
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                if let Screen::MessageListView {
+                    cursor,
+                    scroll_offset,
+                    ..
+                } = &mut self.screen
+                {
+                    *cursor = cursor.saturating_sub(1);
+                    if *cursor < *scroll_offset {
+                        *scroll_offset = *cursor;
+                    }
+                }
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                if let Screen::MessageListView {
+                    cursor, messages, ..
+                } = &mut self.screen
+                {
+                    if *cursor < messages.len().saturating_sub(1) {
+                        *cursor += 1;
+                    }
+                }
+            }
+            KeyCode::Char(' ') => {
+                if let Screen::MessageListView {
+                    cursor, selected, ..
+                } = &mut self.screen
+                {
+                    let idx = *cursor;
+                    if selected.contains(&idx) {
+                        selected.remove(&idx);
+                    } else {
+                        selected.insert(idx);
+                    }
+                }
+            }
+            KeyCode::Char('a') => {
+                if let Screen::MessageListView {
+                    messages, selected, ..
+                } = &mut self.screen
+                {
+                    if selected.len() == messages.len() {
+                        selected.clear();
+                    } else {
+                        *selected = (0..messages.len()).collect();
+                    }
+                }
+            }
+            KeyCode::Char('c') => {
+                self.copy_selected_messages();
+            }
+            _ => {}
+        }
+    }
+
+    fn copy_selected_messages(&mut self) {
+        let (messages, selected) = match &self.screen {
+            Screen::MessageListView {
+                messages, selected, ..
+            } => (messages, selected),
+            _ => return,
+        };
+
+        // If nothing explicitly selected, copy the message under cursor
+        let indices: Vec<usize> = if selected.is_empty() {
+            if let Screen::MessageListView { cursor, .. } = &self.screen {
+                vec![*cursor]
+            } else {
+                return;
+            }
+        } else {
+            let mut sorted: Vec<usize> = selected.iter().copied().collect();
+            sorted.sort_unstable();
+            sorted
+        };
+
+        let content: String = indices
+            .iter()
+            .filter_map(|&i| messages.get(i))
+            .map(|msg| pretty_json(msg))
+            .collect::<Vec<_>>()
+            .join("\n---\n");
+
+        if content.is_empty() {
+            return;
+        }
+
+        match arboard::Clipboard::new().and_then(|mut cb| cb.set_text(&content)) {
+            Ok(()) => {
+                self.clipboard_status = Some(format!(
+                    "Copied {} message(s) to clipboard",
+                    indices.len()
+                ));
+            }
+            Err(e) => {
+                self.clipboard_status = Some(format!("Clipboard error: {e}"));
+            }
+        }
+    }
+
     // ----- field access helpers --------------------------------------------
 
     fn field_value(&self, label_prefix: &str) -> Option<String> {
@@ -608,23 +746,25 @@ impl App {
 
     // ----- operation execution ---------------------------------------------
 
-    async fn execute_current_operation(&self) -> Result<String> {
+    async fn execute_current_operation(&self) -> Result<OperationOutput> {
         let op = match self.screen {
             Screen::Executing(ref op) => op.clone(),
             _ => bail!("not in executing state"),
         };
         match op {
-            Operation::QueueSend => self.exec_queue_send().await,
+            Operation::QueueSend => self.exec_queue_send().await.map(OperationOutput::Text),
             Operation::QueueReceive => self.exec_queue_receive().await,
             Operation::QueuePeek => self.exec_queue_peek().await,
-            Operation::QueueInfo => self.exec_queue_info().await,
-            Operation::TopicSend => self.exec_topic_send().await,
+            Operation::QueueInfo => self.exec_queue_info().await.map(OperationOutput::Text),
+            Operation::TopicSend => self.exec_topic_send().await.map(OperationOutput::Text),
             Operation::TopicReceive => self.exec_topic_receive().await,
             Operation::TopicPeek => self.exec_topic_peek().await,
-            Operation::TopicListSubscriptions => self.exec_topic_list_subs().await,
-            Operation::TopicInfo => self.exec_topic_info().await,
-            Operation::TemplateList => self.exec_template_list(),
-            Operation::TemplateShow => self.exec_template_show(),
+            Operation::TopicListSubscriptions => {
+                self.exec_topic_list_subs().await.map(OperationOutput::Text)
+            }
+            Operation::TopicInfo => self.exec_topic_info().await.map(OperationOutput::Text),
+            Operation::TemplateList => self.exec_template_list().map(OperationOutput::Text),
+            Operation::TemplateShow => self.exec_template_show().map(OperationOutput::Text),
         }
     }
 
@@ -643,7 +783,7 @@ impl App {
         Ok(format!("Message sent to queue '{queue_name}'"))
     }
 
-    async fn exec_queue_receive(&self) -> Result<String> {
+    async fn exec_queue_receive(&self) -> Result<OperationOutput> {
         let queue_name = self.field_value("Queue").unwrap();
         let session = self.field_value("Session");
         let deadletter = self.bool_field("Dead Letter");
@@ -664,13 +804,13 @@ impl App {
         })?;
 
         if messages.is_empty() {
-            Ok("No messages received".to_string())
+            Ok(OperationOutput::Text("No messages received".to_string()))
         } else {
-            Ok(format_messages(&messages))
+            Ok(OperationOutput::Messages(messages))
         }
     }
 
-    async fn exec_queue_peek(&self) -> Result<String> {
+    async fn exec_queue_peek(&self) -> Result<OperationOutput> {
         let queue_name = self.field_value("Queue").unwrap();
         let session = self.field_value("Session");
         let deadletter = self.bool_field("Dead Letter");
@@ -691,9 +831,9 @@ impl App {
         })?;
 
         if messages.is_empty() {
-            Ok("No messages found".to_string())
+            Ok(OperationOutput::Text("No messages found".to_string()))
         } else {
-            Ok(format_messages(&messages))
+            Ok(OperationOutput::Messages(messages))
         }
     }
 
@@ -718,7 +858,7 @@ impl App {
         Ok(format!("Message sent to topic '{topic_name}'"))
     }
 
-    async fn exec_topic_receive(&self) -> Result<String> {
+    async fn exec_topic_receive(&self) -> Result<OperationOutput> {
         let topic_name = self.field_value("Topic").unwrap();
         let sub = self.field_value("Subscription").unwrap();
         let deadletter = self.bool_field("Dead Letter");
@@ -739,13 +879,13 @@ impl App {
         })?;
 
         if messages.is_empty() {
-            Ok("No messages received".to_string())
+            Ok(OperationOutput::Text("No messages received".to_string()))
         } else {
-            Ok(format_messages(&messages))
+            Ok(OperationOutput::Messages(messages))
         }
     }
 
-    async fn exec_topic_peek(&self) -> Result<String> {
+    async fn exec_topic_peek(&self) -> Result<OperationOutput> {
         let topic_name = self.field_value("Topic").unwrap();
         let sub = self.field_value("Subscription").unwrap();
         let deadletter = self.bool_field("Dead Letter");
@@ -766,9 +906,9 @@ impl App {
         })?;
 
         if messages.is_empty() {
-            Ok("No messages found".to_string())
+            Ok(OperationOutput::Text("No messages found".to_string()))
         } else {
-            Ok(format_messages(&messages))
+            Ok(OperationOutput::Messages(messages))
         }
     }
 
@@ -866,15 +1006,23 @@ impl App {
                 };
                 self.render_result(frame, outer[1], text, title, color);
             }
+            Screen::MessageListView { .. } => self.render_message_list(frame, outer[1]),
         }
 
         // Footer
-        let hints = self.footer_hints();
-        let footer = Paragraph::new(Line::from(vec![Span::styled(
-            format!(" {hints}"),
-            Style::default().fg(Color::DarkGray),
-        )]))
-        .block(Block::default().borders(Borders::ALL));
+        let footer_text = if let Some(ref status) = self.clipboard_status {
+            format!(" {status}")
+        } else {
+            let hints = self.footer_hints();
+            format!(" {hints}")
+        };
+        let footer_style = if self.clipboard_status.is_some() {
+            Style::default().fg(Color::Green)
+        } else {
+            Style::default().fg(Color::DarkGray)
+        };
+        let footer = Paragraph::new(Line::from(vec![Span::styled(footer_text, footer_style)]))
+            .block(Block::default().borders(Borders::ALL));
         frame.render_widget(footer, outer[2]);
     }
 
@@ -991,6 +1139,100 @@ impl App {
         frame.render_widget(paragraph, area);
     }
 
+    fn render_message_list(&mut self, frame: &mut Frame, area: Rect) {
+        // We need mutable access to adjust scroll_offset to keep cursor visible.
+        let (messages, selected, cursor, scroll_offset) = match &mut self.screen {
+            Screen::MessageListView {
+                messages,
+                selected,
+                cursor,
+                scroll_offset,
+            } => (
+                messages as &Vec<String>,
+                selected as &HashSet<usize>,
+                *cursor,
+                scroll_offset,
+            ),
+            _ => return,
+        };
+
+        let selected_count = selected.len();
+        let title = format!(
+            "Messages ({} total, {} selected)",
+            messages.len(),
+            selected_count
+        );
+
+        let block = Block::default().borders(Borders::ALL).title(title);
+        let inner = block.inner(area);
+        frame.render_widget(block, area);
+
+        if messages.is_empty() {
+            let empty = Paragraph::new(" No messages")
+                .style(Style::default().fg(Color::DarkGray));
+            frame.render_widget(empty, inner);
+            return;
+        }
+
+        // Split inner area: left panel (message list) and right panel (detail)
+        let panels = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(40), Constraint::Percentage(60)])
+            .split(inner);
+
+        let list_area = panels[0];
+        let detail_area = panels[1];
+
+        // Adjust scroll_offset to keep cursor visible
+        let visible_height = list_area.height as usize;
+        if cursor < *scroll_offset {
+            *scroll_offset = cursor;
+        } else if cursor >= *scroll_offset + visible_height {
+            *scroll_offset = cursor.saturating_sub(visible_height.saturating_sub(1));
+        }
+
+        let start = *scroll_offset;
+        let end = (start + visible_height).min(messages.len());
+
+        let items: Vec<ListItem> = (start..end)
+            .map(|i| {
+                let check = if selected.contains(&i) {
+                    "[x]"
+                } else {
+                    "[ ]"
+                };
+                let preview = message_preview(&messages[i], list_area.width.saturating_sub(12) as usize);
+                let style = if i == cursor {
+                    Style::default()
+                        .fg(Color::Yellow)
+                        .add_modifier(Modifier::BOLD)
+                } else if selected.contains(&i) {
+                    Style::default().fg(Color::Cyan)
+                } else {
+                    Style::default().fg(Color::White)
+                };
+                ListItem::new(Line::from(vec![
+                    Span::styled(format!("{check} #{:<3} ", i + 1), style),
+                    Span::styled(preview, style),
+                ]))
+            })
+            .collect();
+
+        let list = List::new(items).block(
+            Block::default()
+                .borders(Borders::RIGHT)
+                .title("Select"),
+        );
+        frame.render_widget(list, list_area);
+
+        // --- Right panel: detail of focused message ---
+        let detail_text = pretty_json(&messages[cursor]);
+        let detail = Paragraph::new(detail_text)
+            .style(Style::default().fg(Color::Green))
+            .wrap(Wrap { trim: false });
+        frame.render_widget(detail, detail_area);
+    }
+
     fn footer_hints(&self) -> &str {
         match &self.screen {
             Screen::MainMenu => "↑↓ Navigate  Enter Select  q Quit",
@@ -1002,6 +1244,9 @@ impl App {
             }
             Screen::Executing(_) => "Please wait...",
             Screen::ResultView { .. } => "↑↓ Scroll  Esc Back  q Quit",
+            Screen::MessageListView { .. } => {
+                "↑↓ Navigate  Space Toggle  a Select All  c Copy  Esc Back  q Quit"
+            }
         }
     }
 }
@@ -1070,23 +1315,29 @@ fn resolve_payload(
     }
 }
 
-/// Pretty-print received/peeked messages for the TUI result view.
-fn format_messages(messages: &[String]) -> String {
-    let mut out = String::new();
-    for (i, msg) in messages.iter().enumerate() {
-        if i > 0 {
-            out.push_str("\n---\n\n");
-        }
-        // Try to pretty-print as JSON, fall back to raw
-        if let Ok(val) = serde_json::from_str::<serde_json::Value>(msg) {
-            if let Ok(pretty) = serde_json::to_string_pretty(&val) {
-                out.push_str(&pretty);
-                continue;
-            }
-        }
-        out.push_str(msg);
+/// Try to pretty-print a string as JSON; fall back to the raw string.
+fn pretty_json(s: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(s)
+        .ok()
+        .and_then(|v| serde_json::to_string_pretty(&v).ok())
+        .unwrap_or_else(|| s.to_string())
+}
+
+/// Create a short one-line preview of a message, truncated to `max_width`.
+fn message_preview(msg: &str, max_width: usize) -> String {
+    // Compact single-line representation
+    let one_line = if let Ok(val) = serde_json::from_str::<serde_json::Value>(msg) {
+        serde_json::to_string(&val).unwrap_or_else(|_| msg.to_string())
+    } else {
+        msg.to_string()
+    };
+    // Replace newlines with spaces for preview
+    let clean: String = one_line.chars().map(|c| if c == '\n' { ' ' } else { c }).collect();
+    if clean.len() <= max_width {
+        clean
+    } else {
+        format!("{}…", &clean[..max_width.saturating_sub(1)])
     }
-    out
 }
 
 // ---------------------------------------------------------------------------
@@ -1135,11 +1386,20 @@ pub async fn run_interactive(config: AppConfig, template_dir: PathBuf) -> Result
             if matches!(app.screen, Screen::Executing(_)) {
                 let result = app.execute_current_operation().await;
                 app.result_scroll = 0;
+                app.clipboard_status = None;
                 match result {
-                    Ok(output) => {
+                    Ok(OperationOutput::Text(text)) => {
                         app.screen = Screen::ResultView {
-                            text: output,
+                            text,
                             is_error: false,
+                        }
+                    }
+                    Ok(OperationOutput::Messages(messages)) => {
+                        app.screen = Screen::MessageListView {
+                            messages,
+                            selected: HashSet::new(),
+                            cursor: 0,
+                            scroll_offset: 0,
                         }
                     }
                     Err(e) => {
