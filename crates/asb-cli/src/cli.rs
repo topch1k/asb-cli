@@ -27,10 +27,10 @@ pub struct Cli {
     pub full: bool,
 
     /// Launch interactive TUI mode
-    #[arg(short, long)]
+    #[arg(short, long, required_without = "command", conflicts_with = "command")]
     pub interactive: bool,
 
-    #[command(subcommand)]
+    #[command(subcommand, required_unless_present = "interactive")]
     pub command: Option<Commands>,
 }
 
