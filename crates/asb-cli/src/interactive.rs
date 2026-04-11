@@ -206,6 +206,7 @@ impl FormField {
         };
     }
 
+    // Display uses 1-based counter for user-friendliness (e.g. "2/5")
     fn selector_display(&self) -> String {
         let total = self.options.len() + 1;
         let label = if self.selected_option == 0 {
@@ -903,7 +904,10 @@ impl App {
 // ---------------------------------------------------------------------------
 
 fn build_form_fields(op: &Operation, template_dir: &std::path::Path) -> Vec<FormField> {
-    // Pre-load available templates for send operations
+    // Pre-load available templates for send operations.
+    // Silently falls back to empty list if the template directory doesn't
+    // exist yet — the user will get an explicit error if they attempt to
+    // submit with a template that can't be read.
     let templates = match op {
         Operation::QueueSend | Operation::TopicSend => {
             template::list_templates(template_dir).unwrap_or_default()
