@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use crossterm::event::KeyCode;
+use crossterm::event::{KeyCode, KeyModifiers};
 use ratatui::widgets::ListState;
 
 use super::form::{build_form_fields, FormField, INVALID_JSON_MARKER, REQUIRED_MARKER};
@@ -95,13 +95,13 @@ impl App {
 
     // ----- key handling ----------------------------------------------------
 
-    pub(super) fn handle_key(&mut self, code: KeyCode) {
+    pub(super) fn handle_key(&mut self, code: KeyCode, modifiers: KeyModifiers) {
         match &self.screen {
             Screen::MainMenu
             | Screen::QueueMenu
             | Screen::TopicMenu
             | Screen::TemplateMenu => self.handle_menu_key(code),
-            Screen::InputForm(_) => self.handle_form_key(code),
+            Screen::InputForm(_) => self.handle_form_key(code, modifiers),
             Screen::ResultView { .. } => self.handle_result_key(code),
             Screen::MessageListView { .. } => self.handle_message_list_key(code),
             Screen::Executing(_) => {}
@@ -180,7 +180,40 @@ impl App {
         }
     }
 
-    fn handle_form_key(&mut self, code: KeyCode) {
+    fn handle_form_key(&mut self, code: KeyCode, modifiers: KeyModifiers) {
+        // Clear transient clipboard status on any key except Ctrl+V / Cmd+V
+        let is_paste = (modifiers.contains(KeyModifiers::CONTROL)
+            || modifiers.contains(KeyModifiers::SUPER))
+            && matches!(code, KeyCode::Char('v') | KeyCode::Char('V'));
+        if !is_paste {
+            self.clipboard_status = None;
+        }
+
+        // Handle Ctrl+V / Cmd+V paste for text and JSON fields
+        if is_paste {
+            if let Some(field) = self.form_fields.get_mut(self.form_focused) {
+                if !field.is_bool && !field.is_selector() {
+                    match arboard::Clipboard::new().and_then(|mut cb| cb.get_text()) {
+                        Ok(text) if !text.is_empty() => {
+                            field.value.insert_str(field.cursor_pos, &text);
+                            field.cursor_pos += text.len();
+                            self.clipboard_status =
+                                Some("Pasted from clipboard".to_string());
+                        }
+                        Ok(_) => {
+                            self.clipboard_status =
+                                Some("Clipboard is empty".to_string());
+                        }
+                        Err(e) => {
+                            self.clipboard_status =
+                                Some(format!("Clipboard error: {e}"));
+                        }
+                    }
+                }
+            }
+            return;
+        }
+
         match code {
             KeyCode::Esc => {
                 if let Screen::InputForm(ref op) = self.screen {
