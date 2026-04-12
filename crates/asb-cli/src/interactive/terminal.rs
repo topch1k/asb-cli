@@ -91,7 +91,7 @@ pub async fn run_interactive(config: AppConfig, template_dir: PathBuf) -> Result
             if event::poll(std::time::Duration::from_millis(100))? {
                 if let Event::Key(key) = event::read()? {
                     if key.kind == KeyEventKind::Press {
-                        app.handle_key(key.code);
+                        app.handle_key(key.code, key.modifiers);
                     }
                 }
             }

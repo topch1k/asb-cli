@@ -298,7 +298,7 @@ impl App {
                 "↑↓ Navigate  Enter Select  Esc Back"
             }
             Screen::InputForm(_) => {
-                "Tab/↓ Next  Shift+Tab/↑ Prev  ←→ Cursor/Select  Home/End  Space Toggle  Enter Submit  Esc Back"
+                "Tab/↓ Next  Shift+Tab/↑ Prev  ←→ Cursor/Select  Ctrl+V Paste  Home/End  Space Toggle  Enter Submit  Esc Back"
             }
             Screen::Executing(_) => "Please wait...",
             Screen::ResultView { .. } => "↑↓ Scroll  Esc Back  q Quit",
