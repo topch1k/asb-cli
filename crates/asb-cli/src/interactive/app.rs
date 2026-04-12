@@ -181,14 +181,15 @@ impl App {
     }
 
     fn handle_form_key(&mut self, code: KeyCode, modifiers: KeyModifiers) {
-        // Clear transient clipboard status on any key except Ctrl+V
-        let is_paste = modifiers.contains(KeyModifiers::CONTROL)
+        // Clear transient clipboard status on any key except Ctrl+V / Cmd+V
+        let is_paste = (modifiers.contains(KeyModifiers::CONTROL)
+            || modifiers.contains(KeyModifiers::SUPER))
             && matches!(code, KeyCode::Char('v') | KeyCode::Char('V'));
         if !is_paste {
             self.clipboard_status = None;
         }
 
-        // Handle Ctrl+V paste for text and JSON fields
+        // Handle Ctrl+V / Cmd+V paste for text and JSON fields
         if is_paste {
             if let Some(field) = self.form_fields.get_mut(self.form_focused) {
                 if !field.is_bool && !field.is_selector() {
