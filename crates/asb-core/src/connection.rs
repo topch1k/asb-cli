@@ -1,6 +1,7 @@
 use base64::{engine::general_purpose::STANDARD as BASE64, Engine};
 use chrono::Utc;
 use fe2o3_amqp::connection::ConnectionHandle;
+use fe2o3_amqp::sasl_profile::SaslProfile;
 use fe2o3_amqp::session::SessionHandle;
 use fe2o3_amqp::{Connection, Session};
 use hmac::{Hmac, Mac};
@@ -84,25 +85,33 @@ pub fn parse_connection_string(conn_str: &str) -> Result<ConnectionConfig, AsbEr
 pub async fn connect(
     config: &ConnectionConfig,
 ) -> Result<(ConnectionHandle<()>, SessionHandle<()>), AsbError> {
-    let url = if config.use_emulator {
-        format!(
+    let mut connection = if config.use_emulator {
+        let url = format!(
             "amqp://{}:{}@{}:5672",
             urlencoding::encode(&config.key_name),
             urlencoding::encode(&config.key_value),
             config.hostname
-        )
+        );
+        Connection::open("asb-cli", url.as_str())
+            .await
+            .map_err(|e| AsbError::Connection(e.to_string()))?
     } else {
-        format!(
-            "amqps://{}:{}@{}",
-            urlencoding::encode(&config.key_name),
-            urlencoding::encode(&config.key_value),
-            config.hostname
-        )
+        // Azure Service Bus uses alternative TLS establishment (AMQP spec §5.2.1):
+        // TLS is negotiated before the AMQP handshake, not wrapped inside it.
+        // Using Connection::open() with an amqps:// URL attempts the standard
+        // TLS-inside-AMQP handshake which causes a "Connection reset by peer".
+        let url = format!("amqps://{}:5671", config.hostname);
+        Connection::builder()
+            .container_id("asb-cli")
+            .alt_tls_establishment(true)
+            .sasl_profile(SaslProfile::Plain {
+                username: config.key_name.clone(),
+                password: config.key_value.clone(),
+            })
+            .open(url.as_str())
+            .await
+            .map_err(|e| AsbError::Connection(e.to_string()))?
     };
-
-    let mut connection = Connection::open("asb-cli", url.as_str())
-        .await
-        .map_err(|e| AsbError::Connection(e.to_string()))?;
 
     let session = Session::begin(&mut connection)
         .await
