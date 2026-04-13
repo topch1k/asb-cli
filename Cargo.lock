@@ -129,6 +129,7 @@ dependencies = [
  "quick-xml",
  "reqwest",
  "serde",
+ "serde_amqp",
  "serde_json",
  "sha2",
  "thiserror",
